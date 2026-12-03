@@ -1,0 +1,278 @@
+"""Statistics of a model with weights (`collect`), and how a double compares (`compare`).
+
+`collect` is the only step that needs the original's weights. Run it where they fit (a Kaggle
+GPU for the big ones); it writes a small JSON file of numbers: per block of every stack, the
+RMS and max |x| of its output per stream; each component's output scale; a VAE's latent
+mean/std per channel and reconstruction scale. Nothing else leaves the original.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import warnings
+from pathlib import Path
+
+import torch
+
+from .. import __version__
+from ..layout import detect, resolve_class
+from ..sizes import torch_dtype_name
+from ..snapshot import Snapshot
+from .drive import Spec, recording, run_pipeline, run_text, run_vision, vae_stats
+
+FP16_MAX = 65504.0
+SKIP = ("safety_checker",)
+
+
+def is_vae(module) -> bool:
+    return hasattr(module, "encode") and hasattr(module, "decode") and hasattr(module, "encoder")
+
+
+class Target:
+    """A model folder or Hub repo with weights, loaded to be driven like an app drives it."""
+
+    def __init__(self, source, dtype: str | None = None, device: str = "cpu", offload: bool | str = False,
+                 token=None, revision=None):  # fmt: skip
+        from ..api import quiet
+
+        quiet()
+        warnings.filterwarnings(
+            "ignore", message=".*torch_dtype.*deprecated", category=FutureWarning
+        )
+        self.source = str(source)
+        self.snap = Snapshot.load(source, revision=revision, token=token)
+        self.layout = detect(self.snap)
+        self.device = device
+        self.dtype = getattr(
+            torch, torch_dtype_name(dtype) if dtype and dtype != "auto" else self._dtype()
+        )
+        self.modules: dict[str, torch.nn.Module] = {}
+        self.pipe = self.tokenizer = None
+        kind = self.layout.kind
+        kw = {"token": token, "revision": revision} if not self.snap.is_local else {}
+        if kind == "diffusers-pipeline":
+            from diffusers import DiffusionPipeline
+
+            self.pipe = DiffusionPipeline.from_pretrained(self.source, torch_dtype=self.dtype, **kw)
+            self.pipe.set_progress_bar_config(disable=True)
+            if offload in (True, "model"):
+                self.pipe.enable_model_cpu_offload(device=device)
+            elif offload == "sequential":
+                self.pipe.enable_sequential_cpu_offload(device=device)
+            else:
+                self.pipe.to(device)
+            for n in self.layout.models:
+                m = getattr(self.pipe, n, None)
+                if isinstance(m, torch.nn.Module):
+                    self.modules[n] = m
+        else:
+            for n, comp in self.layout.models.items():
+                cls = resolve_class(comp.library, comp.class_name)
+                sub = {"subfolder": comp.subfolder} if comp.subfolder else {}
+                if comp.library == "diffusers":
+                    dt = torch.float32 if is_vae_class(comp.class_name) else self.dtype
+                    m = cls.from_pretrained(self.source, torch_dtype=dt, **sub, **kw)
+                else:
+                    m = cls.from_pretrained(self.source, dtype=self.dtype, **sub, **kw)
+                self.modules[n] = m.to(device).eval()
+            self.tokenizer = self._tokenizer()
+
+    def _dtype(self) -> str:
+        best = None
+        for n, comp in self.layout.models.items():
+            wi = self.snap.weights.get(comp.subfolder)
+            if wi and wi.dtype and (best is None or n in ("transformer", "unet", "")):
+                best = torch_dtype_name(wi.dtype)
+        return best or "float32"
+
+    def _tokenizer(self):
+        from transformers import AutoTokenizer
+
+        for sub in ("", "tokenizer", "text_encoder"):
+            p = self.snap.root / sub
+            if any(
+                (p / f).is_file()
+                for f in ("tokenizer.json", "tokenizer_config.json", "vocab.json", "spiece.model")
+            ):
+                return AutoTokenizer.from_pretrained(str(p))
+        return None
+
+    # ------------------------------------------------------------------ driving
+    def driven(self) -> dict[str, torch.nn.Module]:
+        """Components the driver runs (not VAEs, not safety checkers, not undriven denoisers)."""
+        out = {}
+        for n, m in self.modules.items():
+            if is_vae(m) or n in SKIP:
+                continue
+            if self.layout.kind == "modular-pipeline" and n != "text_encoder":
+                continue  # modular denoisers need their own loader to run
+            out[n] = m
+        return out
+
+    def drive(self, spec: Spec) -> None:
+        with torch.no_grad():
+            if self.pipe is not None:
+                run_pipeline(self.pipe, spec)
+                return
+            for _n, m in self.driven().items():
+                if is_dual(m) or _vision_only(m):
+                    vis = getattr(m.config, "vision_config", None) or m.config
+                    size = getattr(vis, "image_size", 224)
+                    size = size[0] if isinstance(size, list | tuple) else size
+                    run_vision(
+                        m, spec, size, getattr(vis, "num_channels", 3), self.device, self.dtype
+                    )
+                if self.tokenizer is not None and not _vision_only(m):
+                    run_text(m, self.tokenizer, spec, self.device)  # text only, also for VL models
+
+    def vaes(self) -> dict[str, torch.nn.Module]:
+        return {n: m for n, m in self.modules.items() if is_vae(m)}
+
+
+def is_vae_class(name: str) -> bool:
+    return name.startswith(("Autoencoder", "AsymmetricAutoencoder", "VQModel"))
+
+
+def is_dual(m) -> bool:
+    """CLIP / SigLIP: two towers called through get_text_features / get_image_features."""
+    return (
+        hasattr(m, "get_text_features")
+        and hasattr(m, "get_image_features")
+        and hasattr(m, "text_model")
+    )
+
+
+def parts(m) -> list[tuple[str, torch.nn.Module]]:
+    """What calibration captures and replays: the towers of a dual encoder, else the model."""
+    if is_dual(m):
+        return [(f"{a}.", getattr(m, a)) for a in ("text_model", "vision_model") if hasattr(m, a)]
+    return [("", m)]
+
+
+def _vision_only(m) -> bool:
+    cfg = getattr(m, "config", None)
+    return (
+        cfg is not None
+        and hasattr(cfg, "image_size")
+        and not hasattr(cfg, "vocab_size")
+        and not hasattr(cfg, "text_config")
+    )
+
+
+# --------------------------------------------------------------------------- collect
+def collect(source, spec: Spec | None = None, dtype: str | None = None, device: str = "cpu",
+            offload: bool | str = False, token=None, revision=None, target: Target | None = None) -> dict:  # fmt: skip
+    spec = spec or Spec()
+    t = target or Target(source, dtype, device, offload, token, revision)
+    comps: dict[str, dict] = {}
+    driven = t.driven()
+    with recording(driven) as (recs, outs, _):
+        t.drive(spec)
+    for n, m in driven.items():
+        comps[n or "."] = {
+            "class": type(m).__name__,
+            "stacks": recs[n].profile(),
+            "output": outs[n].result(),
+        }
+    for n, vae in t.vaes().items():
+        comps[n or "."] = {
+            "class": type(vae).__name__,
+            "vae": vae_stats(vae, spec, t.device, next(vae.parameters()).dtype),
+        }
+    from ..build import licence_of
+
+    return {
+        "doubler": __version__, "kind": "doubler-stats", "source": t.source,
+        "revision": t.snap.revision, "dtype": str(t.dtype).replace("torch.", ""), "device": str(t.device),
+        "spec": spec.to_dict(), "licence": licence_of(t.snap),
+        "taken": "statistics only: per-block activation RMS and max |x|, output scales, latent mean/std",
+        "components": comps,
+    }  # fmt: skip
+
+
+def save(stats: dict, path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stats, indent=1) + "\n", encoding="utf-8")
+    return path
+
+
+def load(path_or_dict) -> dict:
+    if isinstance(path_or_dict, dict):
+        return path_or_dict
+    d = json.loads(Path(path_or_dict).read_text(encoding="utf-8"))
+    if d.get("kind") != "doubler-stats":
+        raise ValueError(f"{path_or_dict} is not a doubler stats file")
+    return d
+
+
+# --------------------------------------------------------------------------- compare
+def target_at(blocks: list[dict], j: int, n: int, key: str) -> float | None:
+    """Teacher RMS for student block j of n, by depth fraction (log-linear interpolation)."""
+    pts = [
+        ((i + 1) / len(blocks), b[key]["rms"])
+        for i, b in enumerate(blocks)
+        if key in b and b[key]["rms"] > 0
+    ]
+    if not pts:
+        return None
+    q = (j + 1) / n
+    if q <= pts[0][0]:
+        return pts[0][1]
+    for (p0, r0), (p1, r1) in zip(pts, pts[1:], strict=False):
+        if p0 <= q <= p1:
+            w = (q - p0) / (p1 - p0) if p1 > p0 else 0
+            return math.exp(math.log(r0) * (1 - w) + math.log(r1) * w)
+    return pts[-1][1]
+
+
+def compare(teacher: dict, student: dict) -> dict:
+    """Per component: log2 ratios of block RMS (student / teacher at the same depth fraction),
+    output scale ratio, latent statistics, fp16 overflow on both sides."""
+    out = {}
+    for name, T in teacher["components"].items():
+        S = student["components"].get(name)
+        if S is None:
+            continue
+        res: dict = {}
+        if "vae" in T and "vae" in S:
+            tm, ts = T["vae"]["latent_mean"], T["vae"]["latent_std"]
+            sm, ss = S["vae"]["latent_mean"], S["vae"]["latent_std"]
+            res["latent_mean_err"] = max(
+                abs(a - b) / max(c, 1e-6) for a, b, c in zip(sm, tm, ts, strict=True)
+            )
+            res["latent_std_log2"] = max(
+                abs(math.log2(max(a, 1e-9) / max(b, 1e-9))) for a, b in zip(ss, ts, strict=True)
+            )
+            res["decode_log2"] = math.log2(S["vae"]["decode_rms"] / T["vae"]["decode_rms"])
+        ratios, t_over, s_over = [], [], []
+        for sname, TS in (T.get("stacks") or {}).items():
+            SS = (S.get("stacks") or {}).get(sname)
+            if not SS:
+                continue
+            for j, blk in enumerate(SS["blocks"]):
+                for key, v in blk.items():
+                    t = target_at(TS["blocks"], j, SS["n"], key)
+                    if t and v["rms"] > 0:
+                        ratios.append(math.log2(v["rms"] / t))
+            t_over += [
+                f"{sname}.{i}"
+                for i, b in enumerate(TS["blocks"])
+                if any(x["max"] >= FP16_MAX for x in b.values())
+            ]
+            s_over += [
+                f"{sname}.{i}"
+                for i, b in enumerate(SS["blocks"])
+                if any(x["max"] >= FP16_MAX for x in b.values())
+            ]
+        if ratios:
+            a = sorted(abs(r) for r in ratios)
+            res.update(blocks=len(ratios), max_log2=a[-1], median_log2=a[len(a) // 2],
+                       mean_log2=sum(ratios) / len(ratios))  # fmt: skip
+            res.update(fp16_teacher=t_over, fp16_student=s_over)
+        if (T.get("output") or {}).get("scale") and (S.get("output") or {}).get("scale"):
+            res["output_log2"] = math.log2(S["output"]["scale"] / T["output"]["scale"])
+        if res:
+            out[name] = res
+    return out

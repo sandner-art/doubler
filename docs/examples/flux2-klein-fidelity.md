@@ -1,6 +1,6 @@
 # Fidelity report: double of `black-forest-labs/FLUX.2-klein-4B (offline fixture)` (L0)
 
-doubler 0.1.0.dev1 · revision `local` · 18 pass · 0 fail · 0 warn · 3 not measured at this level
+doubler 0.2.0.dev0 · revision `local` · 18 pass · 0 fail · 0 warn · 3 not measured at this level
 
 ## Interface
 
@@ -34,8 +34,8 @@ doubler 0.1.0.dev1 · revision `local` · 18 pass · 0 fail · 0 warn · 3 not m
 | | check | component | detail |
 |---|---|---|---|
 | ✅ | size | · | 35.0 MB (17.52M params) for a budget of 50.0 MB; original 7.98B params (0.2196%) |
-| ➖ | activation.scale | · | per-layer RMS ratio to the original: measured from L1 |
-| ➖ | fp16.overflow | · | fp16 overflow behaviour: needs calibrated scales (L1) |
+| ➖ | activation.scale | · | per-block RMS ratio to the original: needs its statistics (doubler stats; L1) |
+| ➖ | fp16.overflow | · | fp16 overflow behaviour: needs the original's statistics |
 
 ## Behaviour
 

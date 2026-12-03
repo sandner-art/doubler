@@ -72,7 +72,9 @@ class Rule:
         d = {"hidden": hidden, "layers": t.get(lk) if lk else None}
         proj = cfg.get("projection_dim") or t.get("projection_dim")
         d["proj"] = proj
-        d["pooled"] = proj if "WithProjection" in class_name else hidden
+        # only CLIP-like encoders have a pooled output (T5 and language models do not)
+        pools = class_name.startswith(("CLIP", "Siglip", "ChineseCLIP", "AltCLIP"))
+        d["pooled"] = proj if "WithProjection" in class_name else (hidden if pools else None)
         d["with_projection"] = "WithProjection" in class_name
         return d
 

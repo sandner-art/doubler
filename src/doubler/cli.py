@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     mk.add_argument("--seed", type=int, default=0)
     mk.add_argument("--no-report", action="store_true")
     mk.add_argument("--no-run", action="store_true", help="report without running the double")
+    mk.add_argument("--stats", help="the original's statistics (doubler stats); required for L1")
 
     pl = sub.add_parser("plan", help="show what a double would change, without building it")
     _common(pl)
@@ -40,6 +41,22 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("report", help="(re)write fidelity.json/.md for a double folder")
     rp.add_argument("path")
     rp.add_argument("--no-run", action="store_true")
+    rp.add_argument("--stats", help="measure against the original's statistics (doubler stats)")
+
+    st = sub.add_parser("stats", help="activation statistics of an original (needs its weights)")
+    st.add_argument("source", help="Hub repo id or local folder, with weights")
+    st.add_argument("-o", "--out", required=True, help="output .json")
+    st.add_argument("--dtype", default="auto")
+    st.add_argument("--device", default="cpu", help="cpu, cuda, cuda:0...")
+    st.add_argument(
+        "--offload", choices=["none", "model", "sequential"], default="none",
+        help="CPU offload for pipelines bigger than the GPU (model: per component; sequential: "
+        "per layer, slowest, least memory)",
+    )  # fmt: skip
+    st.add_argument("--size", type=int, default=256, help="image size of the calibration runs")
+    st.add_argument("--steps", type=int, default=4)
+    st.add_argument("--revision")
+    st.add_argument("--token")
 
     gg = sub.add_parser("gguf", help="export one component of a double as GGUF")
     gg.add_argument("path")
@@ -52,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "make":
         from .api import make
 
-        d = make(a.source, a.level, a.budget, a.out, seed=a.seed, dtype=a.dtype, revision=a.revision,
+        d = make(a.source, a.level, a.budget, a.out, stats=a.stats, seed=a.seed, dtype=a.dtype, revision=a.revision,
                  token=a.token, min_layers=a.min_layers, statistics=not a.no_statistics,
                  report=not a.no_report, run=not a.no_run)  # fmt: skip
         print(f"double: {d.path} ({fmt_size(d.plan.total_bytes)})")
@@ -84,9 +101,17 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "report":
         from .report import write_report
 
-        d = write_report(a.path, run=not a.no_run)
+        d = write_report(a.path, run=not a.no_run, stats=a.stats)
         print(d["summary"])
         return 1 if d["summary"]["fail"] else 0
+    if a.cmd == "stats":
+        from .calibrate import collect, save
+        from .calibrate.drive import Spec
+
+        st_ = collect(a.source, Spec(size=a.size, steps=a.steps), dtype=a.dtype, device=a.device,
+                      offload=False if a.offload == "none" else a.offload, token=a.token, revision=a.revision)  # fmt: skip
+        print(save(st_, a.out))
+        return 0
     if a.cmd == "gguf":
         from .gguf import export
 

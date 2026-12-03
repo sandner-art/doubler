@@ -53,25 +53,42 @@ def plan_double(source: str | Path, level: str = "L0", budget: str | int = "50MB
 
 
 def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
-         out: str | Path | None = None, *, seed: int = 0, dtype: str | None = None,
+         out: str | Path | None = None, *, stats=None, seed: int = 0, dtype: str | None = None,
          revision: str | None = None, token: str | bool | None = None, min_layers: int = 2,
          statistics: bool = True, report: bool = True, run: bool = True) -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
-    level:      'L0' (shape: configs, tokenizers, schedulers, layouts). L1/L2 are planned.
+    level:      'L0' (shape: configs, tokenizers, schedulers, layouts) or 'L1' (L0 calibrated
+                to the original's activation statistics; needs `stats`). L2 is planned.
     budget:     total size of the double's weights, e.g. '50MB'.
+    stats:      for L1: a stats file (or dict) from `doubler stats` / `collect` on the original.
+                At L0 it is optional and only measured against in the report.
     dtype:      'auto' or None keeps the original's dtype (from its safetensors headers).
     min_layers: depth of every stack, raised where a pipeline reads deeper layers.
     statistics: copy batch-norm running statistics of latent spaces (a few hundred numbers,
                 read by byte range, recorded in the report).
     report:     write fidelity.json / fidelity.md; `run` also runs the double once.
     """
+    if level == "L1" and stats is None:
+        raise ValueError("L1 needs the original's statistics: stats='<file from doubler stats>'")
     snap, p = plan_double(source, level, budget, dtype=dtype, revision=revision, token=token,
                           min_layers=min_layers, statistics=statistics)  # fmt: skip
     from .build import build
 
     out = Path(out) if out else Path(_default_name(source, level))
     build(snap, p, out, seed=seed)
+    if stats is not None:
+        from .calibrate import load, save
+
+        st = load(stats)
+        save(st, out / "_doubler" / "stats.json")
+        if level == "L1":
+            import json
+
+            from .calibrate import calibrate
+
+            log = calibrate(out, st)
+            (out / "_doubler" / "calibration.json").write_text(json.dumps(log, indent=1) + "\n")
     rep = None
     if report:
         from .report import write_report

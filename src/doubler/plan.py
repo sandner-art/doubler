@@ -128,9 +128,9 @@ def state_bytes(model, dtype: str) -> tuple[int, int]:
 # --------------------------------------------------------------------------- planning
 def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: str | None = None,
          min_layers: int = 2, statistics: bool = True) -> Plan:  # fmt: skip
-    if level != "L0":
+    if level not in ("L0", "L1"):
         raise NotImplementedError(
-            f"level {level}: only L0 (shape) is implemented yet; L1/L2 are planned"
+            f"level {level}: L0 (shape) and L1 (statistics) are implemented; L2 is planned"
         )
     wiring = find_taps(layout)
     for name in list(wiring.taps):
@@ -172,8 +172,20 @@ def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: 
     return p
 
 
+def _prior_wiring(snap: Snapshot) -> dict:
+    """Wired fields' terms recorded by the source, when the source is itself a double."""
+    doc = snap.json("_doubler/plan.json")
+    out: dict = {}
+    for name, cp in ((doc or {}).get("plan") or {}).get("components", {}).items():
+        for ch in cp.get("changes", []):
+            if ch.get("kind") == "wired" and ch.get("terms"):
+                out.setdefault(name, {})[ch["field"].rsplit(".", 1)[-1]] = ch["terms"]
+    return out
+
+
 def _evaluate(snap, layout, wiring, knobs, dtype, budget, level) -> Plan:
     comps: dict[str, ComponentPlan] = {}
+    notes: list[str] = []
     orig_dims, new_dims = {}, {}
     for name in order(layout):
         comp = layout.models[name]
@@ -188,7 +200,10 @@ def _evaluate(snap, layout, wiring, knobs, dtype, budget, level) -> Plan:
         floors = _sd3_floor(layout, name, new_dims, floors)
         rule.shrink(e, knobs[name], floors)
         if is_denoiser(name, comp.class_name) and orig_dims:
-            for fld, val, why, terms in wire(comp.config, orig_dims, new_dims, wiring.taps):
+            prior = _prior_wiring(snap).get(name or ".", {})
+            for fld, val, why, terms in wire(
+                comp.config, orig_dims, new_dims, wiring.taps, prior, notes
+            ):
                 e.set(fld, val, "wired", why, terms)
             if comp.class_name.startswith("UNet"):
                 atd = min(e.get("addition_time_embed_dim") or 16, 16 * 2 ** knobs[name].s)
@@ -206,7 +221,7 @@ def _evaluate(snap, layout, wiring, knobs, dtype, budget, level) -> Plan:
             comp.config, e.cfg, e.changes, dt, dt_src, params, nbytes,
             wi.params if wi else None, dict(wi.params_by_dtype) if wi else {},
         )  # fmt: skip
-    return Plan(snap.source, level, budget, layout, wiring, comps)
+    return Plan(snap.source, level, budget, layout, wiring, comps, warnings=notes)
 
 
 def _sd3_floor(layout: Layout, name: str, new_dims: dict, floors: Floors) -> Floors:

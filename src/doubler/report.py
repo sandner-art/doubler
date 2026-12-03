@@ -46,6 +46,7 @@ class Report:
         self.double = Snapshot.load(self.path)
         self.layout = detect(self.double)
         self.orig_root = self.path / META_DIR / "original"
+        self.run = True
 
     def add(self, group, cid, status, detail, component=""):
         self.checks.append(Check(group, cid, status, detail, component))
@@ -74,6 +75,11 @@ class Report:
             else:
                 self.add("interface", "config.declared", PASS,
                          f"{kept} fields kept, {len(diffs)} changed, each with a recorded reason", name)  # fmt: skip
+
+    def check_plan_warnings(self) -> None:
+        for w in self.plan.get("warnings", []):
+            if w.startswith("ambiguous wiring"):
+                self.add("interface", "wiring.ambiguous", WARN, w)
 
     def check_files(self) -> None:
         copied = self.doc.get("copied_files", {})
@@ -306,6 +312,7 @@ class Report:
 
     # ------------------------------------------------------------------ running it
     def check_run(self, run: bool) -> None:
+        self.run = run
         if not run:
             self.add("interface", "run", SKIP, "not run (run=False)")
             return
@@ -424,18 +431,62 @@ class Report:
                  f"{fmt_size(total)} ({fmt_params(params)} params) for a budget of {fmt_size(budget)}; "
                  f"original {fmt_params(orig) if orig else 'unknown'} params"
                  + (f" ({params / orig:.4%})" if orig else ""))  # fmt: skip
-        self.add(
-            "numerics",
-            "activation.scale",
-            SKIP,
-            "per-layer RMS ratio to the original: measured from L1",
-        )
-        self.add(
-            "numerics",
-            "fp16.overflow",
-            SKIP,
-            "fp16 overflow behaviour: needs calibrated scales (L1)",
-        )
+        stats_file = self.path / META_DIR / "stats.json"
+        if not stats_file.is_file():
+            self.add("numerics", "activation.scale", SKIP,
+                     "per-block RMS ratio to the original: needs its statistics (doubler stats; L1)")  # fmt: skip
+            self.add(
+                "numerics",
+                "fp16.overflow",
+                SKIP,
+                "fp16 overflow behaviour: needs the original's statistics",
+            )
+            return
+        if not self.run:
+            self.add(
+                "numerics", "activation.scale", SKIP, "statistics present; not measured (run=False)"
+            )
+            return
+        from .calibrate import collect, compare, load
+        from .calibrate.drive import Spec
+
+        teacher = load(stats_file)
+        try:
+            student = collect(self.path, Spec.from_dict(teacher["spec"]))
+        except Exception as ex:  # noqa: BLE001
+            self.add(
+                "numerics",
+                "activation.scale",
+                FAIL,
+                f"measuring the double failed: {type(ex).__name__}: {ex}",
+            )
+            return
+        l1 = self.plan["level"] == "L1"
+        for name, r in compare(teacher, student).items():
+            comp = "" if name == "." else name
+            if "max_log2" in r:
+                m = r["max_log2"]
+                status = PASS if m <= 0.75 else (WARN if m <= 1.5 or not l1 else FAIL)
+                self.add("numerics", "activation.scale", status,
+                         f"block RMS / original's at the same depth: within {2 ** m:.2f}x over {r['blocks']} "
+                         f"blocks (median {2 ** r['median_log2']:.2f}x)" + ("" if l1 else "; L0 does not calibrate"),
+                         comp)  # fmt: skip
+                t_over, s_over = r["fp16_teacher"], r["fp16_student"]
+                same = bool(t_over) == bool(s_over)
+                self.add("numerics", "fp16.overflow", PASS if same else WARN,
+                         ("original exceeds the fp16 range at " + ", ".join(t_over[:4]) if t_over else
+                          "original stays within the fp16 range")
+                         + ("; so does the double" if same else "; the double does not"), comp)  # fmt: skip
+            if "output_log2" in r:
+                o = abs(r["output_log2"])
+                self.add("numerics", "output.scale", PASS if o <= 0.5 else (WARN if not l1 or o <= 1 else FAIL),
+                         f"output scale {2 ** r['output_log2']:.2f}x the original's", comp)  # fmt: skip
+            if "latent_std_log2" in r:
+                ok = r["latent_std_log2"] <= 0.5 and r["latent_mean_err"] <= 0.5
+                self.add("numerics", "latent.distribution", PASS if ok else (FAIL if l1 else WARN),
+                         f"latent std within {2 ** r['latent_std_log2']:.2f}x, means within "
+                         f"{r['latent_mean_err']:.2f} std of the original's per channel; reconstruction "
+                         f"scale {2 ** r['decode_log2']:.2f}x", comp)  # fmt: skip
 
     def check_behaviour(self) -> None:
         lvl = self.plan["level"]
@@ -478,12 +529,21 @@ class Report:
         }
 
 
-def write_report(path: str | Path, snap: Snapshot | None = None, run: bool = True) -> dict:
+def write_report(
+    path: str | Path, snap: Snapshot | None = None, run: bool = True, stats=None
+) -> dict:
+    """Write fidelity.json / fidelity.md. `stats` (a file or dict from `doubler stats` on the
+    original) is kept in _doubler/stats.json and measured against, at any level."""
     from .api import quiet
 
     quiet()
+    if stats is not None:
+        from .calibrate import load, save
+
+        save(load(stats), Path(path) / META_DIR / "stats.json")
     rep = Report(Path(path))
     rep.check_configs()
+    rep.check_plan_warnings()
     rep.check_files()
     loaded = rep.check_loads()
     rep.check_tokenizers(loaded)

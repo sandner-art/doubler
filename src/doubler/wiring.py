@@ -158,23 +158,55 @@ def evaluate(terms: list, dims: dict[str, dict], own: dict | None = None) -> int
 
 
 def wire(denoiser_cfg: dict, orig_dims: dict[str, dict], new_dims: dict[str, dict],
-         taps: dict[str, Tap]) -> list[tuple[str, int, str, list]]:  # fmt: skip
-    """Fields of a denoiser to set from its siblings: (field, value, reason, terms)."""
+         taps: dict[str, Tap], prior: dict | None = None,
+         notes: list | None = None) -> list[tuple[str, int, str, list]]:  # fmt: skip
+    """Fields of a denoiser to set from its siblings: (field, value, reason, terms).
+
+    `prior` maps fields to terms recorded when the source itself was made (a double of a
+    double): those relations come from the real original and are reused as they are. When
+    several expressions fit the original's value and disagree on the double, `notes` says so."""
     out = []
+    prior = prior or {}
     exprs = expressions(orig_dims, taps)
     for fld in WIRE_FIELDS:
         v = denoiser_cfg.get(fld)
         if not isinstance(v, int) or isinstance(v, bool):
             continue
-        for desc, terms in exprs:
+        if fld in prior and all(c == "@self" or c in new_dims for c, _, _ in prior[fld]):
+            terms = [tuple(t) for t in prior[fld]]
+            desc = " + ".join(f"{c}.{a}" if f == 1 else f"{f} x {c}.{a}" for c, a, f in terms)
+            out.append(
+                (
+                    fld,
+                    evaluate(terms, new_dims),
+                    f"= {desc}, as recorded by the source double",
+                    terms,
+                )
+            )
+            continue
+        # a pooled field takes pooled/projection widths first, any other field hidden widths
+        # first: widths can coincide (in a double, SD3's T5 is as wide as both CLIPs together)
+        pooled = "pool" in fld
+
+        def rank(e, pooled=pooled):
+            attrs = {a for _, a, _ in e[1]}
+            hit = (pooled and attrs <= {"pooled", "proj"}) or (not pooled and attrs == {"hidden"})
+            return 0 if hit else 1
+
+        matches = []
+        for desc, terms in sorted(exprs, key=rank):
             try:
                 if evaluate(terms, orig_dims) == v:
-                    out.append(
-                        (fld, evaluate(terms, new_dims), f"= {desc}, as in the original", terms)
-                    )
-                    break
+                    matches.append((desc, terms))
             except (KeyError, TypeError):
                 continue
+        if not matches:
+            continue
+        desc, terms = matches[0]
+        if notes is not None and len({evaluate(t, new_dims) for _, t in matches}) > 1:
+            notes.append(f"ambiguous wiring of {fld} = {v}: " + ", ".join(d for d, _ in matches[:4])
+                         + f"; chose {desc}")  # fmt: skip
+        out.append((fld, evaluate(terms, new_dims), f"= {desc}, as in the original", terms))
     return out
 
 

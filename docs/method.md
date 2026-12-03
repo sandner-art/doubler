@@ -110,23 +110,104 @@ Groups and checks in v1:
 - **Layout**: VAE scale factor; latent channels, scaling/shift factors, latent mean/std, patch
   and sample sizes; RoPE layout; read layers exist; scheduler timesteps and sigmas equal for
   4/16/28 steps; BN statistics equal to the original's.
-- **Numerics** (L1+): per-layer RMS ratio to the original, fp16 overflow behaviour, memory per
-  token or pixel. v1 reports size against the original's parameter count.
+- **Numerics**: size against the original's parameter count; with the original's statistics
+  (`_doubler/stats.json`, required at L1, optional at L0), the double is driven on the same
+  spec and compared: block RMS at the same depth fraction, output scale, latent
+  distribution, whether activations exceed the fp16 range on either side.
 - **Behaviour** (L2): for diffusion, GRADIENT's model profile compared card to card (stable CFG
   range, enough steps, settle time, seed variety, guidance map); for language models,
   perplexity and agreement with the teacher on a calibration set.
 - **Licence**: the original's licence and what was taken.
 
-## 5. L1 and L2 (planned)
+## 5. L1: statistics (implemented)
 
-**L1: calibration.** On a handful of calibration inputs, run the original once (on Kaggle
-for large models) and record per block, at matching *depth fractions*: output RMS, attention
-logit scale, norm statistics, final logit temperature; for VAEs latent mean/std per channel.
-Then scale each block of the double so its output RMS matches the original's at the same depth
-fraction; set norm statistics and latent statistics; scale the LM head to the original's logit
-temperature (so generation lengths become plausible). Only statistics leave the original.
+L1 splits into a step that needs the original's weights and a step that does not.
 
-**L2: structure-preserving reduction.**
+**`doubler stats` (with weights, e.g. on a Kaggle GPU).** The original runs the way an app runs
+it, on a fixed *calibration spec* (4 prompts, 256 px, 4 steps, 4 procedural images, fixed
+seeds): diffusers pipelines end to end, transformers models on the tokenized prompts and/or
+images. Hooks record, for every stack of repeated blocks and every block in it, the output RMS
+and max |x| per stream (image stream `x`, text stream `c` of joint blocks), the RMS of the first
+block's inputs, each component's output scale (logits: std), and for VAEs the per-channel
+mean/std of the latents of the procedural images and the RMS of their reconstruction. The
+result is a JSON file of numbers (a few kB per component); nothing else leaves the original.
+
+**Calibration (no weights).** The L0 double runs the same spec. Each component's calls are
+captured while the double runs, so calibration sees the inputs the component sees in use (its
+own calibrated text embeddings, its own latents), then replayed:
+
+1. *Inputs.* The embedders feeding the first stack (token and position embeddings, latent and
+   context embedders, `conv_in`) are scaled so the first block's input RMS matches.
+2. *Blocks.* For block *j* of *n*, the target is the original's block output RMS at the same
+   depth fraction (*j+1*)/*n*, interpolated in log space. One factor per stream multiplies the
+   block's *residual writers* (attention and MLP output projections, a ResNet's `conv2` and
+   shortcut, samplers), found by name; a 1-D search (grid, then golden section, over
+   e^-10..e^10) sets it. In pre-norm blocks the output RMS is monotonic in that factor.
+3. *Output.* The final module (an LM's final norm, a denoiser's `proj_out` / `conv_out`)
+   matches the output scale: logits std (so sampling temperature is the original's), noise
+   prediction RMS.
+4. *Denoisers* are fitted twice: their inputs depend on their outputs (the latent trajectory),
+   so calls are re-captured after the first fit.
+5. *VAEs.* A per-channel affine map on the layer producing the latent moments (`quant_conv`,
+   else `encoder.conv_out`) gives the latents the original's per-channel mean and std exactly
+   (it is linear); the decoder's `conv_out` matches the reconstruction scale.
+
+Blocks are found structurally (lists of same-class modules that contain residual writers; a
+UNet's resolution levels), streams by matching output shapes to input shapes, writers and
+embedders by module names, so the same code calibrates CLIP, T5, Qwen2.5/3(-VL), DINOv2,
+SigLIP, UNets, FLUX.1/2/3, SD3 and Qwen-Image.
+
+**Validation on synthetic originals.** No original's weights are reachable from the build
+machine, so the method is checked against *synthetic* originals: doubles with weights whose
+activation profile was deliberately distorted (embeddings ×3, residual writers ×0.5·1.25^j at
+block *j*, text stream ×2, final module ×4, VAE latents ×5 + 0.7). Each was made 150 MB with
+4+ layers per stack; its statistics collected; a 30 MB double made at L0 and at L1. Worst
+block, as |log2(double RMS / original RMS)| at the same depth fraction (0 = equal, 1 = 2×):
+
+| Original | Component | Block outputs | L0 worst block | L1 worst block | L0 output | L1 output |
+|---|---|---|---|---|---|---|
+| Qwen3 (LM) | model | 2 | 2.14 | 0.00 | -4.59 | -0.00 |
+| CLIP ViT-L/14 | model | 4 | 0.69 | 0.00 | – | – |
+| SigLIP so400m | model | 2 | 0.13 | 0.00 | – | – |
+| DINOv2 | model | 2 | 0.48 | 0.00 | -2.00 | -0.00 |
+| SD 1.5 | text encoder | 2 | 0.68 | 0.00 | -2.00 | -0.00 |
+| SD 1.5 | UNet | 9 | 5.34 | 0.60 | -1.85 | -0.02 |
+| SD 1.5 | VAE latents (std) | – | 3.44 | 0.00 | – | – |
+| SDXL | text encoder | 2 | 0.63 | 0.00 | -2.00 | -0.00 |
+| SDXL | text encoder 2 | 2 | 0.43 | 0.00 | -2.00 | -0.00 |
+| SDXL | UNet | 7 | 3.15 | 0.06 | -1.60 | +0.00 |
+| SDXL | VAE latents (std) | – | 3.44 | 0.00 | – | – |
+| SD 3.5 medium | text encoder | 2 | 0.71 | 0.00 | -2.00 | -0.00 |
+| SD 3.5 medium | text encoder 2 | 2 | 0.39 | 0.00 | -2.00 | +0.00 |
+| SD 3.5 medium | T5 | 2 | 1.29 | 0.00 | -2.00 | +0.00 |
+| SD 3.5 medium | transformer | 3 | 3.50 | 0.03 | -0.85 | +0.00 |
+| SD 3.5 medium | VAE latents (std) | – | 2.32 | 0.01 | – | – |
+| FLUX.1 [dev] | text encoder | 2 | 0.63 | 0.00 | -2.00 | -0.00 |
+| FLUX.1 [dev] | text encoder 2 | 2 | 1.05 | 0.00 | -2.00 | -0.00 |
+| FLUX.1 [dev] | transformer | 8 | 5.30 | 0.01 | -1.08 | +0.04 |
+| FLUX.1 [dev] | VAE latents (std) | – | 2.98 | 0.01 | – | – |
+| FLUX.2 [klein] | text encoder | 27 | 7.99 | 0.15 | -4.58 | +0.00 |
+| FLUX.2 [klein] | transformer | 6 | 5.46 | 0.00 | -0.02 | -0.00 |
+| FLUX.2 [klein] | VAE latents (std) | – | 2.32 | 0.01 | – | – |
+| FLUX.3 [klein] (modular) | text encoder | 32 | 9.59 | 0.01 | -4.58 | -0.00 |
+| FLUX.3 [klein] (modular) | VAE latents (std) | – | 2.32 | 0.00 | – | – |
+| Qwen-Image | text encoder | 2 | 1.55 | 0.00 | -2.50 | -0.00 |
+| Qwen-Image | transformer | 4 | 1.78 | 0.00 | -0.01 | -0.00 |
+| Qwen-Image | VAE latents (std) | – | 2.32 | 0.00 | – | – |
+
+Output columns are log2(double / original) of the output scale (logits std, noise-prediction or
+last-hidden-state RMS); `–` where the driver does not see the output (CLIP/SigLIP towers are
+called through `get_*_features`). The FLUX.3 transformer is not driven: modular pipelines need
+their own loader, so only its text encoder and VAE are calibrated.
+
+The real check is the same comparison against real originals' statistics (`scripts/kaggle_stats.py`).
+
+**Not kept by L1.** Anything learned (L2); the distribution *within* a block (only its output
+scale); generation lengths (a calibrated logit scale gives the original's sampling
+temperature, but the EOS probability stays random).
+
+## 5b. L2: behaviour (planned)
+
 - importance-based pruning of heads, channels and blocks (Minitron for language models;
   block removal as in BK-SDM for UNets, and Freepik's FLUX.1 Lite for MMDiT blocks);
 - a *shared low-rank basis* for the residual stream, so all layers stay coherent after width
@@ -142,7 +223,9 @@ temperature (so generation lengths become plausible). Only statistics leave the 
 2. **What survives at 1 %, 5 %, 20 %?** Which properties are cheapest to keep (layout ≺ settle
    time ≺ CFG response ≺ prompt following?) and does the order differ between UNets and DiTs?
 3. **Depth fractions.** Is "same output RMS at the same depth fraction" the right L1 target,
-   or should the double match the original's residual-stream growth curve?
+   or should the double match the original's residual-stream growth curve? And how far do
+   real originals' profiles (outlier dimensions, massive activations) sit from what one
+   factor per block can express?
 4. **Taps vs depth.** Remapping read indices (e.g. FLUX.3's 8 of 32 layers to 8 of 8) would
    shrink encoders 4×, at the cost of passing non-default indices to the pipeline.
 

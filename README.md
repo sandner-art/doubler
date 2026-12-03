@@ -62,12 +62,28 @@ image = pipe("a lighthouse", num_inference_steps=2, height=128, width=128).image
 
 Gated repos need a token to read their configs (`--token` or `HF_TOKEN`).
 
+### L1: calibrated to the original's statistics
+
+L1 needs one run of the original, where its weights fit (a Kaggle GPU for the big ones:
+`scripts/kaggle_stats.py`). It writes a few kB of numbers; the double is calibrated from them
+anywhere, without the weights:
+
+```bash
+doubler stats black-forest-labs/FLUX.2-klein-4B -o klein.stats.json --device cuda --dtype bfloat16 --offload model
+doubler make  black-forest-labs/FLUX.2-klein-4B --level L1 --stats klein.stats.json -o klein-l1
+doubler report klein-l0 --stats klein.stats.json   # how far an L0 double is from the original
+```
+
+Every block's output RMS, every component's output scale and the VAE's latent mean/std then
+match the original's (within a few % on synthetic originals; see
+[docs/method.md](docs/method.md#5-l1-statistics-implemented)), and the report measures it.
+
 ## Fidelity levels
 
 | Level | Weights | Keeps | Status |
 |---|---|---|---|
 | **L0 shape** | random | classes, interface configs, tokenizer and chat template, scheduler, latent layout and statistics, read layers, dtype | **implemented** |
-| **L1 statistics** | random, calibrated | L0 + per-layer activation scale, norm and latent statistics, logit temperature | planned |
+| **L1 statistics** | random, calibrated | L0 + per-block activation scale, output scale (logit temperature), latent mean/std | **implemented** |
 | **L2 behaviour** | pruned + distilled from the original | L1 + rough behaviour (prompt following, settling, CFG response) | planned |
 
 How each level is built and measured: [docs/method.md](docs/method.md).
@@ -90,7 +106,8 @@ How each level is built and measured: [docs/method.md](docs/method.md).
 - **Files.** Tokenizers, chat templates, processors, scheduler configs, generation configs,
   model and modular indices: byte-identical copies. Weights in the original dtype.
 
-Not kept at L0: anything learned. Images are noise, language models stop at once or never.
+Not kept at L0: anything learned, and activation scales (an L0 double's blocks can be 40×
+off the original's; L1 fixes that). Images are noise, language models stop at once or never.
 
 ## Tested families
 

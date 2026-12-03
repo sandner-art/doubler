@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0.dev0 (2026-12-03)
+
+- **L1 (statistics).** `doubler stats` runs an original with its weights on a fixed
+  calibration spec and writes its activation statistics (per-block output RMS and max |x| per
+  stream, output scales, VAE latent mean/std per channel) as a small JSON file;
+  `doubler make --level L1 --stats FILE` calibrates the double's random weights to them,
+  without the weights: embedders, residual writers block by block at matching depth
+  fractions, the output module, the VAE's latent moments. `scripts/kaggle_stats.py` collects
+  statistics of real originals on a Kaggle GPU.
+- Report: with statistics (`_doubler/stats.json`, or `doubler report --stats`), the numerics
+  group measures block RMS, output scale, latent distribution and fp16 overflow against the
+  original, at L0 too.
+- Wiring: field-aware expression ranking (a pooled field prefers pooled widths), widths of a
+  double of a double follow the relations its source recorded, ambiguous matches are
+  reported.
+- Tests: synthetic originals (tests/synthetic.py) for L1 across LMs, CLIP, FLUX.1/2, SD 1.5.
+
 ## 0.1.0.dev1 (2026-12-03)
 
 - Fix: denoiser widths were wired to any CLIP tower of the original width, including SD 1.5's

@@ -108,8 +108,16 @@ def licence_of(snap: Snapshot) -> dict:
     return {k: meta[k] for k in ("license", "license_name", "license_link") if k in meta}
 
 
+LEVEL_NAMES = {"L0": "shape", "L1": "statistics", "L2": "behaviour"}
+
+
 def taken(plan: Plan, snap: Snapshot) -> list[str]:
     items = ["configuration files", "tokenizer, processor and scheduler files (verbatim)"]
+    if plan.level == "L1":
+        items.append(
+            "activation statistics of the original (per-block RMS, output scales, latent "
+            "mean/std; _doubler/stats.json), which the random weights are calibrated to"
+        )
     stats = [
         f"{n or '.'}: {', '.join(cp.statistics)}"
         for n, cp in plan.components.items()
@@ -138,10 +146,10 @@ def _write_card(snap: Snapshot, plan: Plan, out: Path) -> None:
     ]
     orig = sum(c.orig_params or 0 for c in plan.components.values())
     body = f"""
-# Double of `{snap.source}` ({plan.level}: shape)
+# Double of `{snap.source}` ({plan.level}: {LEVEL_NAMES[plan.level]})
 
 A small **double** of [`{snap.source}`]: it loads with the same classes, takes the same inputs
-and returns the same shapes, but its weights are **random**. It is meant for tests and for
+and returns the same shapes, but its weights are **random**{" (calibrated to the original's activation scales)" if plan.level == "L1" else ""}. It is meant for tests and for
 research on code paths, not for generating anything.
 
 - Built with [doubler](https://github.com/sandner-art/doubler) {__version__}
