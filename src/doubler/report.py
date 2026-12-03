@@ -21,7 +21,7 @@ from . import __version__
 from .build import META_DIR, sha256
 from .layout import SCHEDULER, TOKENIZER, detect, resolve_class
 from .sizes import fmt_params, fmt_size, torch_dtype_name
-from .snapshot import Snapshot
+from .snapshot import Snapshot, replace_file
 
 PASS, FAIL, WARN, SKIP, INFO = "pass", "fail", "warn", "skip", "info"
 GROUPS = ("interface", "layout", "numerics", "behaviour", "licence")
@@ -520,6 +520,12 @@ class Report:
             )
             return
         l1 = self.plan["level"] == "L1"
+        for name, entry in teacher["components"].items():
+            if entry.get("nonfinite"):
+                self.add("numerics", "statistics.overflow", WARN,
+                         f"the original's statistics have inf/nan at {', '.join(entry['nonfinite'][:4])} "
+                         f"(an fp16 run that overflowed?); those blocks were not calibration targets",
+                         "" if name == "." else name)  # fmt: skip
         for name, r in compare(teacher, student).items():
             comp = "" if name == "." else name
             if "max_log2" in r:
@@ -615,10 +621,8 @@ def write_report(
     rep.check_behaviour()
     rep.check_licence()
     d = rep.to_dict()
-    Path(path, "fidelity.json").write_text(
-        json.dumps(d, indent=2, default=str) + "\n", encoding="utf-8"
-    )
-    Path(path, "fidelity.md").write_text(to_markdown(d, rep.plan), encoding="utf-8")
+    replace_file(Path(path, "fidelity.json"), json.dumps(d, indent=2, default=str) + "\n")
+    replace_file(Path(path, "fidelity.md"), to_markdown(d, rep.plan))
     return d
 
 

@@ -23,6 +23,25 @@ CONFIG_PATTERNS = ["*.json", "*.jinja", "*.txt", "*.model", "*.tiktoken", "*.md"
 SKIP_FILES = (".gitattributes",)
 
 
+def replace_file(path: Path, data: str | bytes) -> None:
+    """Write `data` as a new file at `path`. Files copied from the Hugging Face cache are
+    read-only, and so may be their copies in a double: never write into one, replace it."""
+    path = Path(path)
+    path.unlink(missing_ok=True)
+    if isinstance(data, bytes):
+        path.write_bytes(data)
+    else:
+        path.write_text(data, encoding="utf-8")
+
+
+def copy_file(src: Path, dst: Path) -> None:
+    """Copy contents only: not the source's (read-only cache) permission bits."""
+    import shutil
+
+    Path(dst).unlink(missing_ok=True)
+    shutil.copyfile(src, dst)
+
+
 def is_weight_file(name: str) -> bool:
     return (
         name.endswith(WEIGHT_SUFFIXES)

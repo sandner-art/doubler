@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import warnings
 import zlib
 from pathlib import Path
@@ -12,7 +11,7 @@ from . import __version__
 from .layout import MODEL, SCHEDULER
 from .plan import Plan, instantiate
 from .sizes import fmt_params, fmt_size
-from .snapshot import Snapshot
+from .snapshot import Snapshot, copy_file, replace_file
 
 META_DIR = "_doubler"
 
@@ -38,7 +37,7 @@ def build(snap: Snapshot, plan: Plan, out: Path, seed: int = 0) -> Path:
             target = out / comp.subfolder if comp.subfolder else out
             model.save_pretrained(target, safe_serialization=True)
         cfg_rel = comp.config_file
-        (out / cfg_rel).write_text(json.dumps(cp.config, indent=2) + "\n", encoding="utf-8")
+        replace_file(out / cfg_rel, json.dumps(cp.config, indent=2) + "\n")
         written.add(cfg_rel)
         del model
     # everything else (tokenizers, schedulers, processors, chat templates, indices, licences)
@@ -47,7 +46,7 @@ def build(snap: Snapshot, plan: Plan, out: Path, seed: int = 0) -> Path:
             continue
         dst = out / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(snap.path(rel), dst)
+        copy_file(snap.path(rel), dst)
     rewritten = _apply_vocab(snap, plan, out)
     _write_meta(snap, plan, out, rewritten)
     _write_card(snap, plan, out)
@@ -78,7 +77,7 @@ def _apply_vocab(snap: Snapshot, plan: Plan, out: Path) -> dict[str, str]:
         for f in src.iterdir():
             if f.is_file() and ("token" in f.name or f.name in ("vocab.json", "merges.txt", "special_tokens_map.json")
                                 or f.name.endswith((".model", ".tiktoken", ".jinja"))):  # fmt: skip
-                shutil.copy2(f, keep / f.name)
+                copy_file(f, keep / f.name)
         for name in write_tokenizer(src, dst, m):
             base = name.removesuffix(" (removed)")
             rel = f"{m.folder}/{base}" if m.folder else base
@@ -87,7 +86,7 @@ def _apply_vocab(snap: Snapshot, plan: Plan, out: Path) -> dict[str, str]:
         gen = out / sub / "generation_config.json" if sub else out / "generation_config.json"
         if gen.is_file() and snap.path(gen.relative_to(out).as_posix()).is_file():
             cfg = remap_config(json.loads(gen.read_text(encoding="utf-8")), m)
-            gen.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+            replace_file(gen, json.dumps(cfg, indent=2) + "\n")
             rel = gen.relative_to(out).as_posix()
             rewritten[rel] = sha256(snap.path(rel))
     return rewritten
@@ -100,10 +99,10 @@ def _write_meta(snap: Snapshot, plan: Plan, out: Path, rewritten: dict | None = 
         if comp.kind in (MODEL, SCHEDULER) and snap.path(comp.config_file).is_file():
             dst = meta / "original" / comp.config_file
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(snap.path(comp.config_file), dst)
+            copy_file(snap.path(comp.config_file), dst)
     for rel in ("README.md", plan.layout.index_file):
         if rel and snap.path(rel).is_file():
-            shutil.copy2(snap.path(rel), meta / "original" / rel)
+            copy_file(snap.path(rel), meta / "original" / rel)
     rewritten = rewritten or {}
     copied = {rel: sha256(snap.path(rel)) for rel in snap.copyable_files()
               if (out / rel).is_file() and rel != "README.md" and not _is_model_config(plan, rel)
@@ -111,7 +110,7 @@ def _write_meta(snap: Snapshot, plan: Plan, out: Path, rewritten: dict | None = 
     doc = {"doubler": __version__, "snapshot": snap.describe(), "plan": plan.to_dict(),
            "copied_files": copied, "rewritten_files": rewritten, "licence": licence_of(snap),
            "taken": taken(plan, snap)}  # fmt: skip
-    (meta / "plan.json").write_text(json.dumps(doc, indent=2, default=str) + "\n", encoding="utf-8")
+    replace_file(meta / "plan.json", json.dumps(doc, indent=2, default=str) + "\n")
 
 
 def sha256(path: Path) -> str:
@@ -200,4 +199,4 @@ research on code paths, not for generating anything.
 What it keeps and what it does not is measured in [`fidelity.md`](fidelity.md); every config
 change and its reason is in `{META_DIR}/plan.json`.
 """
-    (out / "README.md").write_text("\n".join(front) + "\n" + body, encoding="utf-8")
+    replace_file(out / "README.md", "\n".join(front) + "\n" + body)

@@ -65,19 +65,25 @@ Gated repos need a token to read their configs (`--token` or `HF_TOKEN`).
 
 ### L1: calibrated to the original's statistics
 
-L1 needs one run of the original, where its weights fit (a Kaggle GPU for the big ones:
-`scripts/kaggle_stats.py`). It writes a few kB of numbers; the double is calibrated from them
-anywhere, without the weights:
+L1 needs one run of the original, where its weights fit. The Kaggle notebook
+[`notebooks/doubler_kaggle.ipynb`](notebooks/doubler_kaggle.ipynb) does it for a list of
+models named by **GRADIENT catalog id** (GRADIENT's `config/model_catalog.yaml` says where each
+model lives and which files to download) or by Hub repo: it downloads, collects statistics on the
+GPU, builds L0 and L1 doubles with their reports, and zips it all. By hand:
 
 ```bash
-doubler stats black-forest-labs/FLUX.2-klein-4B -o klein.stats.json --device cuda --dtype bfloat16 --offload model
+doubler fetch flux2-klein-4b -o models                 # the files GRADIENT's catalog lists
+doubler stats models/flux2-klein-4b -o klein.stats.json --device cuda --dtype float32 --offload model
 doubler make  black-forest-labs/FLUX.2-klein-4B --level L1 --stats klein.stats.json -o klein-l1
-doubler report klein-l0 --stats klein.stats.json   # how far an L0 double is from the original
+doubler report klein-l0 --stats klein.stats.json       # how far an L0 double is from the original
 ```
 
-Every block's output RMS, every component's output scale and the VAE's latent mean/std then
-match the original's (within a few % on synthetic originals; see
+The statistics are a few kB of numbers; the double is calibrated from them anywhere, without the
+weights. Every block's output RMS, every component's output scale and the VAE's latent mean/std
+then match the original's (within a few % on synthetic originals; see
 [docs/method.md](docs/method.md#5-l1-statistics-implemented)), and the report measures it.
+Statistics are best taken in float32 (T4 and P100 GPUs have no native bf16, and an fp16 run
+can overflow; doubler marks inf/nan blocks and does not calibrate to them).
 
 ## Fidelity levels
 

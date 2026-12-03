@@ -23,6 +23,7 @@ from pathlib import Path
 
 import torch
 
+from ..snapshot import replace_file
 from ..wiring import is_denoiser
 from .drive import Spec, images, recording
 from .drive import _is_video_vae as _is_video_vae_safe
@@ -291,4 +292,4 @@ def _save(tgt: Target, plan: dict, out: Path) -> None:
                 for p in Path(tmp).glob("*.index.json"):
                     shutil.move(str(p), folder / p.name)
         for n, b in keep.items():
-            (folder / n).write_bytes(b)
+            replace_file(folder / n, b)

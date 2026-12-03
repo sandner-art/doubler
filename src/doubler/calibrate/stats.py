@@ -18,7 +18,7 @@ import torch
 from .. import __version__
 from ..layout import detect, resolve_class
 from ..sizes import torch_dtype_name
-from ..snapshot import Snapshot
+from ..snapshot import Snapshot, replace_file
 from .drive import Spec, recording, run_pipeline, run_text, run_vision, vae_stats
 
 FP16_MAX = 65504.0
@@ -33,7 +33,7 @@ class Target:
     """A model folder or Hub repo with weights, loaded to be driven like an app drives it."""
 
     def __init__(self, source, dtype: str | None = None, device: str = "cpu", offload: bool | str = False,
-                 token=None, revision=None):  # fmt: skip
+                 token=None, revision=None, variant: str | None = None):  # fmt: skip
         from ..api import quiet
 
         quiet()
@@ -51,6 +51,8 @@ class Target:
         self.pipe = self.tokenizer = None
         kind = self.layout.kind
         kw = {"token": token, "revision": revision} if not self.snap.is_local else {}
+        if variant:
+            kw["variant"] = variant
         if kind == "diffusers-pipeline":
             from diffusers import DiffusionPipeline
 
@@ -166,9 +168,10 @@ def _vision_only(m) -> bool:
 
 # --------------------------------------------------------------------------- collect
 def collect(source, spec: Spec | None = None, dtype: str | None = None, device: str = "cpu",
-            offload: bool | str = False, token=None, revision=None, target: Target | None = None) -> dict:  # fmt: skip
+            offload: bool | str = False, token=None, revision=None, target: Target | None = None,
+            variant: str | None = None) -> dict:  # fmt: skip
     spec = spec or Spec()
-    t = target or Target(source, dtype, device, offload, token, revision)
+    t = target or Target(source, dtype, device, offload, token, revision, variant)
     comps: dict[str, dict] = {}
     driven = t.driven()
     with recording(driven) as (recs, outs, _):
@@ -179,6 +182,12 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
             "stacks": recs[n].profile(),
             "output": outs[n].result(),
         }
+    for entry in comps.values():
+        bad = sorted({f"{sn}.{i}" for sn, st in (entry.get("stacks") or {}).items()
+                      for i, b in enumerate(st["blocks"]) for v in b.values()
+                      if not (math.isfinite(v["rms"]) and math.isfinite(v["max"]))})  # fmt: skip
+        if bad:  # fp16 overflow in the original's run: these blocks are no calibration targets
+            entry["nonfinite"] = bad
     for n, vae in t.vaes().items():
         comps[n or "."] = {
             "class": type(vae).__name__,
@@ -191,6 +200,7 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
         "revision": t.snap.revision, "dtype": str(t.dtype).replace("torch.", ""), "device": str(t.device),
         "spec": spec.to_dict(), "licence": licence_of(t.snap),
         "taken": "statistics only: per-block activation RMS and max |x|, output scales, latent mean/std",
+        "variant": variant,
         "components": comps,
     }  # fmt: skip
 
@@ -198,7 +208,7 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
 def save(stats: dict, path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(stats, indent=1) + "\n", encoding="utf-8")
+    replace_file(path, json.dumps(stats, indent=1) + "\n")
     return path
 
 
@@ -217,7 +227,7 @@ def target_at(blocks: list[dict], j: int, n: int, key: str) -> float | None:
     pts = [
         ((i + 1) / len(blocks), b[key]["rms"])
         for i, b in enumerate(blocks)
-        if key in b and b[key]["rms"] > 0
+        if key in b and math.isfinite(b[key]["rms"]) and b[key]["rms"] > 0
     ]
     if not pts:
         return None

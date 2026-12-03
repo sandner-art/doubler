@@ -57,8 +57,15 @@ def main(argv: list[str] | None = None) -> int:
     )  # fmt: skip
     st.add_argument("--size", type=int, default=256, help="image size of the calibration runs")
     st.add_argument("--steps", type=int, default=4)
+    st.add_argument("--variant", help="weight variant, e.g. fp16 (as in GRADIENT's catalog)")
     st.add_argument("--revision")
     st.add_argument("--token")
+
+    fe = sub.add_parser("fetch", help="download a model's files by GRADIENT catalog id")
+    fe.add_argument("model_id", help="catalog id, e.g. flux2-klein-4b")
+    fe.add_argument("-o", "--out", required=True, help="folder; the model goes to OUT/<id>")
+    fe.add_argument("--catalog", help="catalog file or URL (default: GRADIENT's on GitHub)")
+    fe.add_argument("--token")
 
     gg = sub.add_parser("gguf", help="export one component of a double as GGUF")
     gg.add_argument("path")
@@ -112,8 +119,14 @@ def main(argv: list[str] | None = None) -> int:
         from .calibrate.drive import Spec
 
         st_ = collect(a.source, Spec(size=a.size, steps=a.steps), dtype=a.dtype, device=a.device,
-                      offload=False if a.offload == "none" else a.offload, token=a.token, revision=a.revision)  # fmt: skip
+                      offload=False if a.offload == "none" else a.offload, token=a.token, revision=a.revision,
+                      variant=a.variant)  # fmt: skip
         print(save(st_, a.out))
+        return 0
+    if a.cmd == "fetch":
+        from . import catalog
+
+        print(catalog.fetch(catalog.get(a.model_id, a.catalog), a.out, a.token))
         return 0
     if a.cmd == "gguf":
         from .gguf import export

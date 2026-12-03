@@ -94,3 +94,27 @@ def test_maps_are_closed_and_ordered(tmp_path, rows):
     olds = sorted(m.old_to_new)
     assert [m.old_to_new[o] for o in olds] == list(range(len(olds)))  # original order kept
     assert all(tok.convert_tokens_to_ids(t) in m.old_to_new for t in tok.all_special_tokens)
+
+
+def test_read_only_sources_like_the_hub_cache(tmp_path):
+    """Files in the Hugging Face cache are read-only; a double built from them must still be
+    able to rewrite its tokenizers, configs and (L1) weights."""
+    import os
+    import stat
+
+    matched, _ = _matched("qwen3-0.6b", tmp_path, "", "")
+    src = make(matched, budget="20MB", out=tmp_path / "original", report=False).path  # real weights
+    for p in src.rglob("*"):
+        if p.is_file():
+            os.chmod(p, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    from doubler.calibrate import Spec, collect
+
+    stats = collect(src, Spec(prompts=("a lighthouse",), size=64, steps=1, images=1))
+    d = make(src, level="L1", budget="10MB", out=tmp_path / "d", vocab=150, stats=stats)
+    assert d.report["summary"]["fail"] == 0, [
+        c for c in d.report["checks"] if c["status"] == "fail"
+    ]
+    # every file of a double is writable by its owner (as root, writing would not tell)
+    for p in d.path.rglob("*"):
+        if p.is_file():
+            assert p.stat().st_mode & stat.S_IWUSR, p

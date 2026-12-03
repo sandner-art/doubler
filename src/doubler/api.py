@@ -91,7 +91,9 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
             from .calibrate import calibrate
 
             log = calibrate(out, st)
-            (out / "_doubler" / "calibration.json").write_text(json.dumps(log, indent=1) + "\n")
+            from .snapshot import replace_file
+
+            replace_file(out / "_doubler" / "calibration.json", json.dumps(log, indent=1) + "\n")
     rep = None
     if report:
         from .report import write_report

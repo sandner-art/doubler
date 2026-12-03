@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .layout import PROCESSOR, TOKENIZER, Layout
-from .snapshot import Snapshot
+from .snapshot import Snapshot, replace_file
 
 ENGLISH = (
     "The quick brown fox jumps over the lazy dog. A photograph of a red car parked on a street "
@@ -327,19 +327,15 @@ def write_tokenizer(src: Path, dst: Path, m: VocabMap) -> list[str]:
     tok = AutoTokenizer.from_pretrained(str(src))
     backend = remap_backend(json.loads(tok.backend_tokenizer.to_str()), m)
     touched = []
-    (dst / "tokenizer.json").write_text(json.dumps(backend, ensure_ascii=False), encoding="utf-8")
+    replace_file(dst / "tokenizer.json", json.dumps(backend, ensure_ascii=False))
     touched.append("tokenizer.json")
     model = backend["model"]
     if (dst / "vocab.json").is_file() and isinstance(model.get("vocab"), dict):
-        (dst / "vocab.json").write_text(
-            json.dumps(model["vocab"], ensure_ascii=False), encoding="utf-8"
-        )
+        replace_file(dst / "vocab.json", json.dumps(model["vocab"], ensure_ascii=False))
         touched.append("vocab.json")
     if (dst / "merges.txt").is_file() and model["type"] == "BPE":
         lines = [" ".join(mg) if isinstance(mg, list) else mg for mg in model.get("merges", [])]
-        (dst / "merges.txt").write_text(
-            "#version: 0.2\n" + "\n".join(lines) + "\n", encoding="utf-8"
-        )
+        replace_file(dst / "merges.txt", "#version: 0.2\n" + "\n".join(lines) + "\n")
         touched.append("merges.txt")
     tc = dst / "tokenizer_config.json"
     if tc.is_file():
@@ -347,7 +343,7 @@ def write_tokenizer(src: Path, dst: Path, m: VocabMap) -> list[str]:
         if isinstance(cfg.get("added_tokens_decoder"), dict):
             cfg["added_tokens_decoder"] = {str(m.old_to_new[int(k)]): v for k, v in cfg["added_tokens_decoder"].items()
                                            if int(k) in m.old_to_new}  # fmt: skip
-        tc.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        replace_file(tc, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
         touched.append("tokenizer_config.json")
     for p in list(dst.iterdir()):
         if p.name.endswith(DROP_FILES):

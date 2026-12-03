@@ -222,7 +222,7 @@ called through `get_*_features`). Modular pipelines (FLUX.3) run from the double
 through `doubler.modular`, which loads the components locally instead of from the index's Hub
 repos.
 
-The real check is the same comparison against real originals' statistics (`scripts/kaggle_stats.py`).
+The real check is the same comparison against real originals' statistics (`notebooks/doubler_kaggle.ipynb`, models by GRADIENT catalog id).
 
 **Not kept by L1.** Anything learned (L2); the distribution *within* a block (only its output
 scale); generation lengths (a calibrated logit scale gives the original's sampling

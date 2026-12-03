@@ -7,6 +7,17 @@
   (read from its source), the chat template and the calibration prompts; ids renumbered in
   order, `vocab_size` and token-id fields of configs and generation configs remapped. The
   report checks that templates tokenize identically and other text round-trips.
+- **Kaggle notebook** (`notebooks/doubler_kaggle.ipynb`) replaces `scripts/kaggle_stats.py`:
+  models by GRADIENT catalog id or Hub repo; download, statistics (float32 where it fits, bf16
+  otherwise; offload chosen from size and VRAM), L0 and L1 doubles with reports, one zip.
+- **GRADIENT's catalog is the source of repo locations** (`doubler.catalog`, `doubler fetch ID`):
+  repo ids, download patterns, variants and dtypes from GRADIENT's `config/model_catalog.yaml`
+  (GitHub by default, or `GRADIENT_CATALOG`). `doubler stats --variant`.
+- Fix: files copied from the Hugging Face cache kept its read-only mode in the double, so
+  rewriting them (vocabulary maps, L1 weights, reports) failed for non-root users (the `hub`
+  CI job). Copies take contents only, and rewritten files are replaced, not written into.
+- Statistics with inf/nan (an overflowing fp16 run) are marked; those blocks are not calibration
+  targets, and the report warns.
 - **Modular pipelines run from the folder** (`doubler.modular`): FLUX.3 doubles are run by the
   report and driven by `doubler stats` and L1 calibration (its transformer is calibrated now),
   with components loaded locally, sub-blocks of absent components (the prompt upsampler)
