@@ -4,7 +4,6 @@
   "do_normalize": true,
   "do_resize": true,
   "feature_extractor_type": "CLIPFeatureExtractor",
-  "image_processor_type": "CLIPImageProcessor",
   "image_mean": [
     0.48145466,
     0.4578275,
@@ -16,6 +15,5 @@
     0.27577711
   ],
   "resample": 3,
-  "size": 224,
-  "processor_class": "CLIPProcessor"
+  "size": 224
 }

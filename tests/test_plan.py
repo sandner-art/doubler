@@ -138,3 +138,13 @@ def test_qwen3_lm_keeps_gqa_and_head_dim():
 def test_level_l1_is_not_there_yet():
     with pytest.raises(NotImplementedError):
         _plan("sd15", level="L1")
+
+
+@pytest.mark.parametrize("budget", ["50MB", "30MB", "20MB"])
+def test_sd15_unet_follows_the_text_encoder_not_the_safety_checker(budget):
+    # the safety checker's CLIP text tower has the same width (768) as the text encoder in the
+    # original; when the budget narrows the encoder, the UNet must follow the encoder
+    p = _plan("sd15", budget)
+    assert p.components["text_encoder"].knobs.r > 0 or budget == "50MB"
+    u, te = p.components["unet"].config, p.components["text_encoder"].config
+    assert u["cross_attention_dim"] == te["hidden_size"]

@@ -53,6 +53,24 @@ def is_denoiser(name: str, class_name: str) -> bool:
     )
 
 
+NOT_SOURCES = ("safety_checker", "feature_extractor", "watermarker")
+
+
+def is_wiring_source(layout: Layout, name: str) -> bool:
+    """Components whose widths a denoiser consumes: its text (and image) encoders.
+
+    A safety checker carries a CLIP text tower of the same width as SD's text encoder, so it
+    must not be mistaken for the encoder the UNet reads: when the budget narrows the real
+    encoder, the UNet has to follow the encoder, not the checker."""
+    comp = layout.models.get(name)
+    if comp is None or comp.library == "diffusers" or is_denoiser(name, comp.class_name):
+        return False
+    if any(s in name for s in NOT_SOURCES):
+        return False
+    encoders = [n for n in layout.models if n.startswith(("text_encoder", "image_encoder"))]
+    return name in encoders if encoders else True
+
+
 def order(layout: Layout) -> list[str]:
     """Encoders and VAEs first (sorted), denoisers last: denoisers wire to the others."""
     models = layout.models
@@ -110,44 +128,50 @@ def _modular_default(blocks_class: str):
 
 # --------------------------------------------------------------------------- width expressions
 def expressions(orig_dims: dict[str, dict], taps: dict[str, Tap]):
-    """Candidate expressions over source dims, as (description, fn(dims) -> int)."""
-    srcs = sorted(orig_dims)
+    """Candidate expressions over source widths, as (description, terms); a term is
+    (component, width, factor) and an expression's value is the sum of factor x width."""
+    srcs = sorted(orig_dims, key=lambda c: (not c.startswith("text_encoder"), c))
     out = []
     for c in srcs:
         if c in taps:
             m = len(taps[c].indices)
-            out.append(
-                (f"{m} x {c}.hidden (stacked layers)", lambda d, c=c, m=m: m * d[c]["hidden"])
-            )
+            out.append((f"{m} x {c}.hidden (stacked layers)", [(c, "hidden", m)]))
     for c in srcs:
         for attr in ("hidden", "pooled", "proj"):
-            if not isinstance(orig_dims[c].get(attr), int):
-                continue
-            out.append((f"{c}.{attr}", lambda d, c=c, a=attr: d[c][a]))
+            if isinstance(orig_dims[c].get(attr), int):
+                out.append((f"{c}.{attr}", [(c, attr, 1)]))
     for attr in ("hidden", "pooled", "proj"):
         group = [c for c in srcs if isinstance(orig_dims[c].get(attr), int)]
-        if len(group) >= 2:
-            for i in range(len(group)):
-                for j in range(i + 1, len(group)):
-                    a, b = group[i], group[j]
-                    out.append((f"{a}.{attr} + {b}.{attr}",
-                                lambda d, a=a, b=b, at=attr: d[a][at] + d[b][at]))  # fmt: skip
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                out.append((f"{a}.{attr} + {b}.{attr}", [(a, attr, 1), (b, attr, 1)]))
     return out
 
 
+def evaluate(terms: list, dims: dict[str, dict], own: dict | None = None) -> int:
+    total = 0
+    for comp, attr, factor in terms:
+        v = (own or {}).get(attr) if comp == "@self" else dims[comp][attr]
+        total += factor * v
+    return total
+
+
 def wire(denoiser_cfg: dict, orig_dims: dict[str, dict], new_dims: dict[str, dict],
-         taps: dict[str, Tap]) -> list[tuple[str, int, str]]:  # fmt: skip
-    """Fields of a denoiser to set from its siblings: (field, value, reason)."""
+         taps: dict[str, Tap]) -> list[tuple[str, int, str, list]]:  # fmt: skip
+    """Fields of a denoiser to set from its siblings: (field, value, reason, terms)."""
     out = []
     exprs = expressions(orig_dims, taps)
     for fld in WIRE_FIELDS:
         v = denoiser_cfg.get(fld)
         if not isinstance(v, int) or isinstance(v, bool):
             continue
-        for desc, fn in exprs:
+        for desc, terms in exprs:
             try:
-                if fn(orig_dims) == v:
-                    out.append((fld, fn(new_dims), f"= {desc}, as in the original"))
+                if evaluate(terms, orig_dims) == v:
+                    out.append(
+                        (fld, evaluate(terms, new_dims), f"= {desc}, as in the original", terms)
+                    )
                     break
             except (KeyError, TypeError):
                 continue
@@ -168,10 +192,12 @@ def sdxl_time_ids(unet_cfg: dict, orig_dims: dict, new_dims: dict, new_atd: int)
         p = orig_dims[c].get("proj") or orig_dims[c].get("pooled")
         if p and (pcei - p) % atd == 0 and 0 < (pcei - p) // atd <= 8:
             n = (pcei - p) // atd
-            p_new = new_dims[c].get("proj") or new_dims[c].get("pooled")
+            attr = "proj" if orig_dims[c].get("proj") else "pooled"
+            terms = [(c, attr, 1), ("@self", "addition_time_embed_dim", n)]
+            value = evaluate(terms, new_dims, {"addition_time_embed_dim": new_atd})
             return [
-                ("addition_time_embed_dim", new_atd, "narrower micro-conditioning embedding"),
-                ("projection_class_embeddings_input_dim", p_new + n * new_atd,
-                 f"= {c} pooled + {n} time ids x addition_time_embed_dim, as in the original"),
+                ("addition_time_embed_dim", new_atd, "narrower micro-conditioning embedding", None),
+                ("projection_class_embeddings_input_dim", value,
+                 f"= {c} pooled + {n} time ids x addition_time_embed_dim, as in the original", terms),
             ]  # fmt: skip
     return []

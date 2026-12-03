@@ -55,23 +55,35 @@ multiples of its total downsampling (2 for the tiny 2-level UNet, 8 latent pixel
 These would fail on the real models too; they are candidates for tests that read sizes from the
 loaded model instead of constants.
 
-## 3. A GGUF path not exercised before (3 tests)
+## 3. A GGUF path not exercised before (3 tests): diagnosed
 
 `test_flux3.py::test_gguf_only_download_renders_with_a_gguf`,
 `test_flux3_explorer.py::test_a_gguf`, `test_quantization.py::test_precision_says_a_for_gguf_model_needs_one`:
 
 ```
-diffusers/quantizers/gguf/utils.py:616 forward_native
 RuntimeError: expected m1 and m2 to have the same dtype, but got: unsigned char != c10::BFloat16
-  at Flux3Transformer2DModel.forward -> self.timestep_embedder(...) -> linear_1
+  at Flux3Transformer2DModel.forward -> self.timestep_embedder(image_temb.to(dtype)) -> linear_1
 ```
 
-A Q8_0 weight reaches `F.linear` without being dequantized. Loading the same GGUF with
-`Flux3Transformer2DModel.from_single_file(..., GGUFQuantizationConfig(compute_dtype=bf16))` and
-calling `timestep_embedder` directly works (the parameter is a `GGUFParameter`, quant type 8), so
-the parameter loses its GGUF wrapper somewhere in GRADIENT's FLUX.3 pipeline after loading.
-The double's widths (multiples of 32) make many more tensors quantizable than the tiny model's
-8/16-wide layers, which is likely why the path never ran before. Not yet diagnosed further.
+The uint8 operand is the *input*, not the weight. diffusers' FLUX.3 modular blocks cast the
+latents to `components.transformer.dtype` (`modular_pipelines/flux3/denoise.py`, lines 117 and
+194; `inputs.py`, lines 152 and 232), and `ModelMixin.dtype` is the dtype of the model's first
+parameter. In a GGUF-loaded transformer that parameter is `timestep_embedder.linear_1.weight`,
+a Q8_0 `GGUFParameter` whose storage is `torch.uint8`, so the latents become uint8 and the
+transformer computes `dtype = hidden_states.dtype` from them. Reproduced outside GRADIENT:
+
+```python
+t = Flux3Transformer2DModel.from_single_file(gguf, quantization_config=GGUFQuantizationConfig(
+    compute_dtype=torch.bfloat16), config=double, subfolder="transformer")
+t.dtype  # torch.uint8
+```
+
+GRADIENT's tiny transformer has an 8/16-wide first layer, which the test's GGUF writer keeps in
+F32 (Q8_0 needs rows that are a multiple of 32), so `transformer.dtype` was float there. In a
+real FLUX.3 GGUF that layer (256 inputs) is quantized like in the double, so real GGUF users
+would hit the same error. It is a diffusers issue (the modular FLUX.3 blocks should use the GGUF
+compute dtype, as `FluxPipeline` takes the latents' dtype from the prompt embeddings);
+GRADIENT can work around it by giving the blocks the compute dtype for GGUF transformers.
 
 ## 4. A test that expects a warning (1 test)
 
@@ -83,5 +95,5 @@ doubles do not trigger it, so the list of silenced messages is empty.
 
 - make the step-counting and tiling tests scheduler- and stride-aware (group 1) and size-aware
   (group 2) in GRADIENT, then make the compat job required;
-- diagnose the FLUX.3 GGUF dequantization (group 3);
+- report the FLUX.3 GGUF dtype issue to diffusers and work around it in GRADIENT (group 3);
 - a `--min-layers 4` variant for tests that address specific blocks.

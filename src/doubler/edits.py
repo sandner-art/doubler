@@ -24,9 +24,15 @@ class Change:
     double: Any
     kind: str
     reason: str
+    # for wired fields: the value is sum(factor x width) over (component, width, factor) terms;
+    # component "@self" names a field of the same config. The report re-evaluates them.
+    terms: list | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if d["terms"] is None:
+            del d["terms"]
+        return d
 
 
 @dataclass
@@ -52,13 +58,15 @@ class Edit:
         """The first of `keys` present (and not None) in this config."""
         return next((k for k in keys if k in self), None)
 
-    def set(self, key: str, value: Any, kind: str, reason: str) -> None:
+    def set(self, key: str, value: Any, kind: str, reason: str, terms: list | None = None) -> None:
         assert kind in KINDS, kind
         old = self.cfg.get(key)
         if _same(old, value):
             return
         self.cfg[key] = value
-        self.changes.append(Change(self.component, self.prefix + key, old, value, kind, reason))
+        self.changes.append(
+            Change(self.component, self.prefix + key, old, value, kind, reason, terms)
+        )
 
     def sub(self, key: str) -> Edit | None:
         """An Edit of a nested dict (e.g. text_config) sharing this edit's change log."""

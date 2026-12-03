@@ -1,6 +1,6 @@
 # Fidelity report: double of `black-forest-labs/FLUX.2-klein-4B (offline fixture)` (L0)
 
-doubler 0.1.0.dev0 · revision `local` · 17 pass · 0 fail · 0 warn · 3 not measured at this level
+doubler 0.1.0.dev1 · revision `local` · 18 pass · 0 fail · 0 warn · 3 not measured at this level
 
 ## Interface
 
@@ -25,6 +25,7 @@ doubler 0.1.0.dev0 · revision `local` · 17 pass · 0 fail · 0 warn · 3 not m
 | ✅ | vae.scale_factor | vae | 8 (original 8) |
 | ✅ | io.kept | vae | kept: latent_channels, patch_size, in_channels, out_channels, sample_size |
 | ✅ | taps | text_encoder | reads hidden_states[9, 18, 27]; double has 27 layers (Flux2KleinPipeline.__call__(text_encoder_out_layers=...)) |
+| ✅ | wiring | transformer | joint_attention_dim = 240 = 3 x text_encoder.hidden (stacked layers) |
 | ✅ | scheduler.sigmas | scheduler | FlowMatchEulerDiscreteScheduler: timesteps and sigmas equal for 4/16/28 steps |
 | ✅ | latent.statistics | vae | 2 tensors copied verbatim: bn.running_mean, bn.running_var |
 

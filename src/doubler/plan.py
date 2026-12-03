@@ -20,7 +20,7 @@ from .layout import MODEL, Component, Layout, resolve_class
 from .rules import Floors, Knobs, rule_for
 from .sizes import DTYPE_BYTES, torch_dtype_name
 from .snapshot import Snapshot
-from .wiring import Wiring, find_taps, is_denoiser, order, sdxl_time_ids, wire
+from .wiring import Wiring, find_taps, is_denoiser, is_wiring_source, order, sdxl_time_ids, wire
 
 MAX_R = 4
 MAX_S = 8
@@ -188,13 +188,13 @@ def _evaluate(snap, layout, wiring, knobs, dtype, budget, level) -> Plan:
         floors = _sd3_floor(layout, name, new_dims, floors)
         rule.shrink(e, knobs[name], floors)
         if is_denoiser(name, comp.class_name) and orig_dims:
-            for fld, val, why in wire(comp.config, orig_dims, new_dims, wiring.taps):
-                e.set(fld, val, "wired", why)
+            for fld, val, why, terms in wire(comp.config, orig_dims, new_dims, wiring.taps):
+                e.set(fld, val, "wired", why, terms)
             if comp.class_name.startswith("UNet"):
                 atd = min(e.get("addition_time_embed_dim") or 16, 16 * 2 ** knobs[name].s)
-                for fld, val, why in sdxl_time_ids(comp.config, orig_dims, new_dims, atd):
-                    e.set(fld, val, "wired", why)
-        if comp.library != "diffusers" or comp.class_name == "StableDiffusionSafetyChecker":
+                for fld, val, why, terms in sdxl_time_ids(comp.config, orig_dims, new_dims, atd):
+                    e.set(fld, val, "wired" if terms else "width", why, terms)
+        if is_wiring_source(layout, name):
             orig_dims[name] = rule.dims(comp.config, comp.class_name)
             new_dims[name] = rule.dims(e.cfg, comp.class_name)
         dt, dt_src = component_dtype(snap, comp, dtype)

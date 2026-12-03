@@ -12,7 +12,7 @@ comes with a **fidelity report** that says, check by check, what it keeps and wh
 ```console
 $ doubler make black-forest-labs/FLUX.2-klein-4B --budget 50MB -o flux2-klein-double
 double: flux2-klein-double (35.0 MB)
-report: {'pass': 17, 'fail': 0, 'warn': 0, 'skip': 3, 'info': 2} -> flux2-klein-double/fidelity.md
+report: {'pass': 18, 'fail': 0, 'warn': 0, 'skip': 3, 'info': 2} -> flux2-klein-double/fidelity.md
 ```
 
 Only the original's configs, tokenizer files and safetensors *headers* are read; its weights
@@ -53,7 +53,7 @@ doubler gguf  flux-double transformer -o flux-double.gguf        # GGUF of one c
 from doubler import make
 
 d = make("Qwen/Qwen-Image", level="L0", budget="50MB", out="qwen-image-double")
-print(d.report["summary"])          # {'pass': 15, 'fail': 0, 'warn': 1, ...}
+print(d.report["summary"])          # {'pass': 16, 'fail': 0, 'warn': 1, ...}
 
 from diffusers import DiffusionPipeline
 pipe = DiffusionPipeline.from_pretrained("qwen-image-double", torch_dtype="bfloat16")

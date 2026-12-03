@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0.dev1 (2026-12-03)
+
+- Fix: denoiser widths were wired to any CLIP tower of the original width, including SD 1.5's
+  safety checker; with a budget that narrows the text encoder (as on the real SD 1.5, whose
+  safety checker and fp32 weights take most of 50 MB) the UNet followed the checker and the
+  pipeline failed. Only text and image encoders are wiring sources now.
+- Report: every wired width is re-evaluated from the double's own configs (`wiring` checks),
+  so a wrong coupling shows even where the report cannot run the pipeline (modular FLUX.3).
+- Hub tests: FLUX.1 [schnell] is gated on the Hub now; the CLIP fixture's preprocessor config
+  matches the live one.
+- Docs: the FLUX.3 GGUF failure in GRADIENT's suite is diagnosed (a GGUF transformer's `dtype`
+  is uint8 and diffusers' modular FLUX.3 blocks cast latents to it).
+
 ## 0.1.0.dev0 (2026-12-03)
 
 First session.

@@ -225,6 +225,38 @@ class Report:
             self.add("layout", "taps", PASS if ok else FAIL,
                      f"reads hidden_states{tap['indices']}; double has {depth} layers ({tap['source']})", name)  # fmt: skip
 
+    def check_wiring(self) -> None:
+        """Every wired width, re-evaluated on the double's own encoder configs."""
+        from .rules import rule_for
+        from .wiring import evaluate
+
+        for name, cp in self.plan["components"].items():
+            name = "" if name == "." else name
+            own = (
+                (self.layout.components[name].config or {})
+                if name in self.layout.components
+                else {}
+            )
+            for ch in cp["changes"]:
+                if not ch.get("terms"):
+                    continue
+                try:
+                    dims = {}
+                    for comp_name, _attr, _f in ch["terms"]:
+                        if comp_name != "@self" and comp_name not in dims:
+                            comp = self.layout.components[comp_name]
+                            dims[comp_name] = rule_for(comp).dims(comp.config, comp.class_name)
+                    want = evaluate([tuple(t) for t in ch["terms"]], dims, own)
+                    have = own.get(ch["field"])
+                    ok = have == want
+                    self.add("layout", "wiring", PASS if ok else FAIL,
+                             f"{ch['field']} = {have} {ch['reason'].removesuffix(', as in the original')}"
+                             + ("" if ok else f" (expected {want})"), name)  # fmt: skip
+                except Exception as ex:  # noqa: BLE001
+                    self.add(
+                        "layout", "wiring", FAIL, f"{ch['field']}: {type(ex).__name__}: {ex}", name
+                    )
+
     def check_schedulers(self) -> None:
         for name, comp in self.layout.components.items():
             if comp.kind != SCHEDULER or comp.config is None:
@@ -457,6 +489,7 @@ def write_report(path: str | Path, snap: Snapshot | None = None, run: bool = Tru
     rep.check_tokenizers(loaded)
     rep.check_run(run)
     rep.check_layout()
+    rep.check_wiring()
     rep.check_schedulers()
     rep.check_statistics(loaded, snap)
     rep.check_numerics()

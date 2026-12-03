@@ -16,7 +16,6 @@ pytestmark = pytest.mark.hub
 OPEN = [
     "stable-diffusion-v1-5/stable-diffusion-v1-5",
     "stabilityai/stable-diffusion-xl-base-1.0",
-    "black-forest-labs/FLUX.1-schnell",
     "black-forest-labs/FLUX.2-klein-4B",
     "Qwen/Qwen-Image",
     "Qwen/Qwen3-0.6B",
@@ -24,7 +23,12 @@ OPEN = [
     "google/siglip-so400m-patch14-384",
     "facebook/dinov2-base",
 ]
-GATED = ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-medium"]
+# gated: access must be granted to the token's account (FLUX.1-schnell is gated too)
+GATED = [
+    "black-forest-labs/FLUX.1-dev",
+    "black-forest-labs/FLUX.1-schnell",
+    "stabilityai/stable-diffusion-3.5-medium",
+]
 FIXTURES = Path(__file__).parent / "fixtures"
 
 

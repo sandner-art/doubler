@@ -533,9 +533,9 @@ def clip_vit_l(root: Path) -> None:
                           "layer_norm_eps": 1e-05}})  # fmt: skip
     w(root / "preprocessor_config.json", {
         "crop_size": 224, "do_center_crop": True, "do_normalize": True, "do_resize": True,
-        "feature_extractor_type": "CLIPFeatureExtractor", "image_processor_type": "CLIPImageProcessor",
+        "feature_extractor_type": "CLIPFeatureExtractor",
         "image_mean": [0.48145466, 0.4578275, 0.40821073], "image_std": [0.26862954, 0.26130258, 0.27577711],
-        "resample": 3, "size": 224, "processor_class": "CLIPProcessor"})  # fmt: skip
+        "resample": 3, "size": 224})  # fmt: skip
     clip_tokenizer(root)
     card(root, "mit")
 

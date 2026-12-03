@@ -22,6 +22,12 @@ def test_double_has_no_failed_checks(built, name):
     assert d.plan.total_bytes <= d.plan.budget
 
 
+def test_tight_budget_double_still_runs(built):
+    d = built("sd15", budget="20MB")
+    run = [c for c in d.report["checks"] if c["id"] == "run"][0]
+    assert run["status"] == "pass", run
+
+
 def test_pipeline_images_have_the_original_shape(built):
     d = built("flux1-dev")
     run = [c for c in d.report["checks"] if c["id"] == "run"][0]
@@ -123,3 +129,19 @@ def test_gguf_export(built, tmp_path):
     names = {t.name for t in r.tensors}
     assert "x_embedder.weight" in names
     assert bytes(r.fields["general.architecture"].parts[-1]).decode() == "flux"
+
+
+def test_wiring_is_rechecked_from_the_double(built, tmp_path):
+    import shutil
+
+    d = built("sdxl")
+    wired = [c for c in d.report["checks"] if c["id"] == "wiring"]
+    assert len(wired) == 2 and all(c["status"] == "pass" for c in wired)
+    copy = tmp_path / "copy"
+    shutil.copytree(d.path, copy)
+    cfg = json.loads((copy / "unet/config.json").read_text())
+    cfg["cross_attention_dim"] += 8
+    (copy / "unet/config.json").write_text(json.dumps(cfg))
+    rep = write_report(copy, run=False)
+    bad = [c for c in rep["checks"] if c["id"] == "wiring" and c["status"] == "fail"]
+    assert bad and "cross_attention_dim" in bad[0]["detail"]
