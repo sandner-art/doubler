@@ -9,7 +9,9 @@ mean/std per channel and reconstruction scale. Nothing else leaves the original.
 from __future__ import annotations
 
 import json
+import logging
 import math
+import time
 import warnings
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from ..snapshot import Snapshot, replace_file
 from .drive import Spec, recording, run_pipeline, run_text, run_vision, vae_stats
 
 FP16_MAX = 65504.0
+log = logging.getLogger("doubler")
 SKIP = ("safety_checker",)
 
 
@@ -171,11 +174,15 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
             offload: bool | str = False, token=None, revision=None, target: Target | None = None,
             variant: str | None = None) -> dict:  # fmt: skip
     spec = spec or Spec()
+    t0 = time.time()
     t = target or Target(source, dtype, device, offload, token, revision, variant)
+    log.info("stats: %s loaded (%s, %s, %.0f s); %d prompts x %d steps at %d px", t.source,
+             str(t.dtype).replace("torch.", ""), t.device, time.time() - t0, len(spec.prompts), spec.steps, spec.size)  # fmt: skip
     comps: dict[str, dict] = {}
     driven = t.driven()
     with recording(driven) as (recs, outs, _):
         t.drive(spec)
+    log.info("stats: %s driven (%.0f s)", ", ".join(n or "model" for n in driven), time.time() - t0)
     for n, m in driven.items():
         comps[n or "."] = {
             "class": type(m).__name__,

@@ -2,6 +2,14 @@
 
 ## 0.2.0.dev1 (2026-12-03)
 
+- **Doubles calibrate and are measured on the GPU** (`make(device=...)`, `doubler make|report
+  --device`; default CUDA when present). Before, L1 calibration and the report's measurements
+  ran on the CPU, which made a CLIP-L double take over 20 minutes on Kaggle.
+- **Progress lines** (logger `doubler`, on in the CLI): statistics loading and driving, planning,
+  building, each L1 calibration round with its time, and the report's summary.
+- Kaggle notebook: statistics for all models first, then doubles in a separate cell
+  (`MAKE_DOUBLES = False` skips it); progress shown; checks that warn or fail are printed and
+  listed in `summary.md`; scratch space under `/kaggle/temp` when it exists.
 - **Vocabulary maps** (`--vocab N`, `doubler.vocab`): the real tokenizer with about N tokens,
   closed under BPE merges, keeping specials, the alphabet, the pipeline's prompt templates
   (read from its source), the chat template and the calibration prompts; ids renumbered in

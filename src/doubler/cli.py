@@ -35,6 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     mk.add_argument("--no-report", action="store_true")
     mk.add_argument("--no-run", action="store_true", help="report without running the double")
     mk.add_argument("--stats", help="the original's statistics (doubler stats); required for L1")
+    mk.add_argument(
+        "--device", help="where L1 calibration and measurements run (default: cuda if any)"
+    )
 
     pl = sub.add_parser("plan", help="show what a double would change, without building it")
     _common(pl)
@@ -44,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("path")
     rp.add_argument("--no-run", action="store_true")
     rp.add_argument("--stats", help="measure against the original's statistics (doubler stats)")
+    rp.add_argument("--device", help="where measurements run (default: cuda if any)")
 
     st = sub.add_parser("stats", help="activation statistics of an original (needs its weights)")
     st.add_argument("source", help="Hub repo id or local folder, with weights")
@@ -75,12 +79,15 @@ def main(argv: list[str] | None = None) -> int:
     gg.add_argument("--qtype", default="Q8_0", help="Q8_0, F16, BF16 or F32")
 
     a = ap.parse_args(argv)
+    import logging
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     if a.cmd == "make":
         from .api import make
 
         d = make(a.source, a.level, a.budget, a.out, stats=a.stats, seed=a.seed, dtype=a.dtype, revision=a.revision,
                  token=a.token, min_layers=a.min_layers, statistics=not a.no_statistics,
-                 vocab=a.vocab, report=not a.no_report, run=not a.no_run)  # fmt: skip
+                 vocab=a.vocab, report=not a.no_report, run=not a.no_run, device=a.device)  # fmt: skip
         print(f"double: {d.path} ({fmt_size(d.plan.total_bytes)})")
         if d.report:
             print("report:", d.report["summary"], "->", d.path / "fidelity.md")
@@ -111,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "report":
         from .report import write_report
 
-        d = write_report(a.path, run=not a.no_run, stats=a.stats)
+        d = write_report(a.path, run=not a.no_run, stats=a.stats, device=a.device)
         print(d["summary"])
         return 1 if d["summary"]["fail"] else 0
     if a.cmd == "stats":

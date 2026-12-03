@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from .sizes import parse_size
 from .snapshot import Snapshot
 
 LEVELS = ("L0", "L1", "L2")
+log = logging.getLogger("doubler")
 
 
 @dataclass
@@ -56,7 +59,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          out: str | Path | None = None, *, stats=None, seed: int = 0, dtype: str | None = None,
          revision: str | None = None, token: str | bool | None = None, min_layers: int = 2,
          statistics: bool = True, vocab: int | None = None, report: bool = True,
-         run: bool = True) -> Double:  # fmt: skip
+         run: bool = True, device: str | None = None) -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
     level:      'L0' (shape: configs, tokenizers, schedulers, layouts) or 'L1' (L0 calibrated
@@ -71,15 +74,21 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     vocab:      keep about this many tokens of each tokenizer whose vocabulary is larger
                 (vocabulary map, see vocab.py); None keeps tokenizers verbatim.
     report:     write fidelity.json / fidelity.md; `run` also runs the double once.
+    device:     where L1 calibration and the report's measurements run the double
+                (default: CUDA when there is one); building is always on the CPU.
     """
     if level == "L1" and stats is None:
         raise ValueError("L1 needs the original's statistics: stats='<file from doubler stats>'")
+    t0 = time.time()
     snap, p = plan_double(source, level, budget, dtype=dtype, revision=revision, token=token,
                           min_layers=min_layers, statistics=statistics, vocab=vocab)  # fmt: skip
     from .build import build
 
+    log.info("%s: planned %s double of %s, %.1f MB (%.0f s)", level, p.layout.pipeline_class or p.layout.kind,
+             source, p.total_bytes / 1e6, time.time() - t0)  # fmt: skip
     out = Path(out) if out else Path(_default_name(source, level))
     build(snap, p, out, seed=seed)
+    log.info("%s: built %s (%.0f s)", level, out, time.time() - t0)
     if stats is not None:
         from .calibrate import load, save
 
@@ -90,15 +99,15 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
 
             from .calibrate import calibrate
 
-            log = calibrate(out, st)
+            log_ = calibrate(out, st, device=device)
             from .snapshot import replace_file
 
-            replace_file(out / "_doubler" / "calibration.json", json.dumps(log, indent=1) + "\n")
+            replace_file(out / "_doubler" / "calibration.json", json.dumps(log_, indent=1) + "\n")
     rep = None
     if report:
         from .report import write_report
 
-        rep = write_report(out, snap=snap, run=run)
+        rep = write_report(out, snap=snap, run=run, device=device)
     return Double(out, p, rep)
 
 

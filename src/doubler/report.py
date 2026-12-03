@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import math
+import time
 import traceback
 import warnings
 from dataclasses import asdict, dataclass
@@ -24,6 +26,15 @@ from .sizes import fmt_params, fmt_size, torch_dtype_name
 from .snapshot import Snapshot, replace_file
 
 PASS, FAIL, WARN, SKIP, INFO = "pass", "fail", "warn", "skip", "info"
+log = logging.getLogger("doubler")
+
+
+def _cuda() -> bool:
+    import torch
+
+    return torch.cuda.is_available()
+
+
 GROUPS = ("interface", "layout", "numerics", "behaviour", "licence")
 
 
@@ -47,6 +58,7 @@ class Report:
         self.layout = detect(self.double)
         self.orig_root = self.path / META_DIR / "original"
         self.run = True
+        self.device = "cpu"
 
     def add(self, group, cid, status, detail, component=""):
         self.checks.append(Check(group, cid, status, detail, component))
@@ -510,7 +522,11 @@ class Report:
 
         teacher = load(stats_file)
         try:
-            student = collect(self.path, Spec.from_dict(teacher["spec"]))
+            t0 = time.time()
+            student = collect(self.path, Spec.from_dict(teacher["spec"]), device=self.device)
+            log.info(
+                "report: measured against the original's statistics (%.0f s)", time.time() - t0
+            )
         except Exception as ex:  # noqa: BLE001
             self.add(
                 "numerics",
@@ -593,9 +609,8 @@ class Report:
         }
 
 
-def write_report(
-    path: str | Path, snap: Snapshot | None = None, run: bool = True, stats=None
-) -> dict:
+def write_report(path: str | Path, snap: Snapshot | None = None, run: bool = True, stats=None,
+                 device: str | None = None) -> dict:  # fmt: skip
     """Write fidelity.json / fidelity.md. `stats` (a file or dict from `doubler stats` on the
     original) is kept in _doubler/stats.json and measured against, at any level."""
     from .api import quiet
@@ -605,7 +620,9 @@ def write_report(
         from .calibrate import load, save
 
         save(load(stats), Path(path) / META_DIR / "stats.json")
+    t0 = time.time()
     rep = Report(Path(path))
+    rep.device = device or ("cuda" if _cuda() else "cpu")
     rep.check_configs()
     rep.check_plan_warnings()
     rep.check_files()
@@ -621,6 +638,7 @@ def write_report(
     rep.check_behaviour()
     rep.check_licence()
     d = rep.to_dict()
+    log.info("report: %s (%.0f s)", d["summary"], time.time() - t0)
     replace_file(Path(path, "fidelity.json"), json.dumps(d, indent=2, default=str) + "\n")
     replace_file(Path(path, "fidelity.md"), to_markdown(d, rep.plan))
     return d

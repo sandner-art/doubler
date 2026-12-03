@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import math
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 import torch
@@ -38,6 +40,8 @@ from .probe import (
     writers,
 )
 from .stats import Target, parts, target_at
+
+log_ = logging.getLogger("doubler")
 
 
 # --------------------------------------------------------------------------- measuring on replays
@@ -179,7 +183,8 @@ def fit_vae(vae, spec: Spec, teacher: dict, log: list) -> None:
     conv = getattr(vae, "quant_conv", None)
     if conv is None or getattr(conv, "weight", None) is None:
         conv = vae.encoder.conv_out
-    x = images(spec.images, spec.size).to(next(vae.parameters()).dtype)
+    p0 = next(vae.parameters())
+    x = images(spec.images, spec.size).to(p0.device, p0.dtype)
     if _is_video_vae_safe(vae):
         x = x.unsqueeze(2)
     with torch.no_grad():
@@ -209,12 +214,17 @@ def fit_vae(vae, spec: Spec, teacher: dict, log: list) -> None:
 
 
 # --------------------------------------------------------------------------- whole doubles
-def calibrate(double_dir, stats: dict, log_to: list | None = None) -> list:
-    """Calibrate a built double in place against `stats`; returns the log of fitted factors."""
+def calibrate(
+    double_dir, stats: dict, log_to: list | None = None, device: str | None = None
+) -> list:
+    """Calibrate a built double in place against `stats`; returns the log of fitted factors.
+    `device`: where to run the double while fitting (default: CUDA when there is one)."""
     double_dir = Path(double_dir)
     plan = json.loads((double_dir / "_doubler" / "plan.json").read_text())["plan"]
     spec = Spec.from_dict(stats["spec"])
-    tgt = Target(double_dir, dtype="float32")
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    t0 = time.time()
+    tgt = Target(double_dir, dtype="float32", device=device)
     log: list = log_to if log_to is not None else []
     teachers = stats["components"]
     for name, module in tgt.driven().items():
@@ -228,6 +238,7 @@ def calibrate(double_dir, stats: dict, log_to: list | None = None) -> list:
         for prefix, part in parts(module):
             teacher = _subset(teachers[key], prefix)
             for r in range(rounds):
+                t1 = time.time()
                 with recording({}, record=False, capture={name: part}) as (_, _, caps):
                     tgt.drive(spec)
                 calls = caps[name].calls
@@ -238,6 +249,8 @@ def calibrate(double_dir, stats: dict, log_to: list | None = None) -> list:
                     break
                 sub: list = []
                 fit_module(part, calls, teacher, sub)
+                log_.info("L1: %s%s round %d/%d: %d factors fitted on %d calls (%.0f s)", key, f" {prefix}" if prefix else "",
+                          r + 1, rounds, len(sub), len(calls), time.time() - t1)  # fmt: skip
                 log.append(
                     {
                         "component": key,
@@ -251,9 +264,12 @@ def calibrate(double_dir, stats: dict, log_to: list | None = None) -> list:
         key = name or "."
         if "vae" in (teachers.get(key) or {}):
             sub = []
+            t1 = time.time()
             fit_vae(vae, spec, teachers[key]["vae"], sub)
+            log_.info("L1: %s latents and decoder (%.0f s)", key, time.time() - t1)
             log.append({"component": key, "fits": sub})
     _save(tgt, plan, double_dir)
+    log_.info("L1: calibrated on %s in %.0f s", device, time.time() - t0)
     return log
 
 
