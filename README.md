@@ -1,0 +1,134 @@
+# doubler
+
+**Small, measured doubles of diffusion and language models.**
+
+A *double* is a small random-weight model that behaves like its original wherever code can
+tell: it loads with the same classes (`from_pretrained`, the same pipeline, tokenizer and
+processor), takes the same inputs, returns the same shapes, and keeps the layouts real models
+have and tiny test models lose: VAE scale factors, latent channels and statistics, the layers a
+pipeline reads, tokenizers and chat templates, schedulers, dtypes, RoPE layouts. Each double
+comes with a **fidelity report** that says, check by check, what it keeps and what it does not.
+
+```console
+$ doubler make black-forest-labs/FLUX.2-klein-4B --budget 50MB -o flux2-klein-double
+double: flux2-klein-double (35.0 MB)
+report: {'pass': 17, 'fail': 0, 'warn': 0, 'skip': 3, 'info': 2} -> flux2-klein-double/fidelity.md
+```
+
+Only the original's configs, tokenizer files and safetensors *headers* are read; its weights
+are never downloaded.
+
+## Why
+
+Hand-written tiny models (`hf-internal-testing/tiny-random-*`, an app's own test builders) keep
+code paths. Apps break, and research gets interesting, on what they drop:
+
+- a tiny VAE with two levels instead of four changes `vae_scale_factor` from 8 to 2, so shape
+  code tested on it breaks on the real model;
+- FLUX.2 [klein] stacks hidden states 9/18/27 of its Qwen3 encoder and FLUX.3 every 4th of 32;
+  a 2-layer test encoder cannot run those pipelines;
+- pipelines run DiTs in bf16 even on CPU; fp32 test models hide mixed-dtype bugs;
+- word-level test tokenizers lose special tokens, chat templates and `enable_thinking`.
+
+## Install
+
+```bash
+pip install "doubler[all] @ git+https://github.com/sandner-art/doubler"
+```
+
+Python ≥ 3.11, PyTorch, diffusers ≥ 0.36, transformers ≥ 4.57 (tested with diffusers 0.43,
+transformers 5.25, torch 2.15).
+
+## Use
+
+```bash
+doubler plan  stabilityai/stable-diffusion-xl-base-1.0           # what would change, and why
+doubler make  stabilityai/stable-diffusion-xl-base-1.0 -o sdxl-double --budget 50MB
+doubler make  ./my-local-model -o my-double --dtype auto --min-layers 2
+doubler report sdxl-double                                       # re-check a double
+doubler gguf  flux-double transformer -o flux-double.gguf        # GGUF of one component
+```
+
+```python
+from doubler import make
+
+d = make("Qwen/Qwen-Image", level="L0", budget="50MB", out="qwen-image-double")
+print(d.report["summary"])          # {'pass': 15, 'fail': 0, 'warn': 1, ...}
+
+from diffusers import DiffusionPipeline
+pipe = DiffusionPipeline.from_pretrained("qwen-image-double", torch_dtype="bfloat16")
+image = pipe("a lighthouse", num_inference_steps=2, height=128, width=128).images[0]
+```
+
+Gated repos need a token to read their configs (`--token` or `HF_TOKEN`).
+
+## Fidelity levels
+
+| Level | Weights | Keeps | Status |
+|---|---|---|---|
+| **L0 shape** | random | classes, interface configs, tokenizer and chat template, scheduler, latent layout and statistics, read layers, dtype | **implemented** |
+| **L1 statistics** | random, calibrated | L0 + per-layer activation scale, norm and latent statistics, logit temperature | planned |
+| **L2 behaviour** | pruned + distilled from the original | L1 + rough behaviour (prompt following, settling, CFG response) | planned |
+
+How each level is built and measured: [docs/method.md](docs/method.md).
+
+## What an L0 double keeps
+
+- **Interface.** Every config field that defines inputs and outputs is kept (vocabulary,
+  positions, token ids, channels, patch and sample sizes, epsilons, RoPE theta...). Widths,
+  heads and depths shrink; every change is recorded with a reason, and the report fails on any
+  config difference that is not.
+- **Layout.** VAE levels (so the scale factor), latent channels, `scaling_factor`,
+  `shift_factor`, `latents_mean/std`, 2×2 patchify; batch-norm running statistics of latent
+  spaces (FLUX.2/3) copied verbatim by byte range; head sizes and RoPE axes (unless the budget
+  forces smaller heads, which the report flags); GQA ratios; per-layer patterns (SD3.5 dual
+  attention, sliding/full attention) sampled so every kind survives.
+- **Wiring.** Encoders keep every layer a pipeline reads (read from the pipeline's defaults);
+  denoiser widths that couple to encoders (`cross_attention_dim`, `joint_attention_dim`,
+  `pooled_projection_dim`, SDXL's micro-conditioning) are re-derived from the same relation
+  that holds in the original.
+- **Files.** Tokenizers, chat templates, processors, scheduler configs, generation configs,
+  model and modular indices: byte-identical copies. Weights in the original dtype.
+
+Not kept at L0: anything learned. Images are noise, language models stop at once or never.
+
+## Tested families
+
+Offline fixtures (configs-only snapshots, `tests/fixtures`) and, in CI, the live Hub repos:
+
+| Family | Pipeline / class | Double (50 MB budget) |
+|---|---|---|
+| SD 1.5 | `StableDiffusionPipeline` (with safety checker) | 39 MB, runs |
+| SDXL | `StableDiffusionXLPipeline` | 36 MB, runs |
+| SD 3.5 medium | `StableDiffusion3Pipeline` | 36 MB, runs |
+| FLUX.1 [dev] | `FluxPipeline` | 28 MB, runs (bf16) |
+| FLUX.2 [klein] 4B | `Flux2KleinPipeline` | 35 MB, runs; encoder keeps 27 layers |
+| FLUX.3 [klein] | modular (`Flux3DistilledAutoBlocks`) | 40 MB; components load; encoder keeps 32 layers |
+| Qwen-Image | `QwenImagePipeline` | 42 MB, runs |
+| Qwen3 | `Qwen3ForCausalLM` | 40 MB, generates |
+| CLIP ViT-L/14, SigLIP so400m, DINOv2 | `CLIPModel`, `SiglipModel`, `Dinov2Model` | 24–29 MB, forward |
+
+Other models go through generic rules (field names) and usually work; the report says when they don't.
+
+## Licences
+
+The code is Apache-2.0. A double contains the original's configs and tokenizer files and, by
+default, a few hundred latent-statistics values; the model card of every double states the
+original's licence and exactly what was taken. Check those terms before you publish a double.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+python tests/fixtures/build_fixtures.py   # regenerate fixtures (deterministic)
+pytest                                    # offline, ~30 s on CPU
+pytest -m hub                             # real repos: configs and headers only
+scripts/gradient_compat.sh ../gradient    # GRADIENT's test suite on L0 doubles
+```
+
+First GRADIENT run on doubles: 333 pass, 24 fail, all explained in
+[docs/gradient-compat.md](docs/gradient-compat.md) (among them: SD 1.5's real PNDM scheduler
+makes steps + 1 UNet calls; tiling is shift-equivariant only at the UNet's total stride; tests
+hard-coded to the tiny VAE scale factor; a FLUX.3 GGUF path that never ran on 8-wide layers).
+
+An example report: [docs/examples/flux2-klein-fidelity.md](docs/examples/flux2-klein-fidelity.md).

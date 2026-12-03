@@ -1,0 +1,158 @@
+"""Materialising a plan: random weights in the original dtype, original files copied verbatim."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import warnings
+import zlib
+from pathlib import Path
+
+from . import __version__
+from .layout import MODEL, SCHEDULER
+from .plan import Plan, instantiate
+from .sizes import fmt_params, fmt_size
+from .snapshot import Snapshot
+
+META_DIR = "_doubler"
+
+
+def build(snap: Snapshot, plan: Plan, out: Path, seed: int = 0) -> Path:
+    import torch
+
+    out = Path(out)
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"{out} exists and is not empty")
+    out.mkdir(parents=True, exist_ok=True)
+    layout = plan.layout
+    written: set[str] = set()
+    for name, cp in plan.components.items():
+        comp = layout.components[name]
+        torch.manual_seed(seed + zlib.crc32(name.encode()))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = instantiate(comp, cp.config, device="cpu")
+            model.to(getattr(torch, cp.dtype))
+            if cp.statistics:
+                _copy_statistics(snap, comp.subfolder, model, cp.statistics)
+            target = out / comp.subfolder if comp.subfolder else out
+            model.save_pretrained(target, safe_serialization=True)
+        cfg_rel = comp.config_file
+        (out / cfg_rel).write_text(json.dumps(cp.config, indent=2) + "\n", encoding="utf-8")
+        written.add(cfg_rel)
+        del model
+    # everything else (tokenizers, schedulers, processors, chat templates, indices, licences)
+    for rel in snap.copyable_files():
+        if rel in written or rel == "README.md":
+            continue
+        dst = out / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(snap.path(rel), dst)
+    _write_meta(snap, plan, out)
+    _write_card(snap, plan, out)
+    return out
+
+
+def _copy_statistics(snap: Snapshot, folder: str, model, names: list[str]) -> None:
+    import torch
+
+    tensors = snap.read_tensors(names, folder)
+    bufs = dict(model.named_buffers())
+    with torch.no_grad():
+        for n, t in tensors.items():
+            bufs[n].copy_(t.to(bufs[n].dtype))
+
+
+def _write_meta(snap: Snapshot, plan: Plan, out: Path) -> None:
+    meta = out / META_DIR
+    (meta / "original").mkdir(parents=True, exist_ok=True)
+    for _name, comp in plan.layout.components.items():
+        if comp.kind in (MODEL, SCHEDULER) and snap.path(comp.config_file).is_file():
+            dst = meta / "original" / comp.config_file
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(snap.path(comp.config_file), dst)
+    for rel in ("README.md", plan.layout.index_file):
+        if rel and snap.path(rel).is_file():
+            shutil.copy2(snap.path(rel), meta / "original" / rel)
+    copied = {rel: sha256(snap.path(rel)) for rel in snap.copyable_files()
+              if (out / rel).is_file() and rel != "README.md" and not _is_model_config(plan, rel)}  # fmt: skip
+    doc = {"doubler": __version__, "snapshot": snap.describe(), "plan": plan.to_dict(),
+           "copied_files": copied, "licence": licence_of(snap), "taken": taken(plan, snap)}  # fmt: skip
+    (meta / "plan.json").write_text(json.dumps(doc, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+def sha256(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_model_config(plan: Plan, rel: str) -> bool:
+    return any(plan.layout.components[n].config_file == rel for n in plan.components)
+
+
+def licence_of(snap: Snapshot) -> dict:
+    readme = snap.path("README.md")
+    if not readme.is_file():
+        return {}
+    try:
+        from huggingface_hub.repocard import metadata_load
+
+        meta = metadata_load(readme) or {}
+    except Exception:  # noqa: BLE001 - malformed cards happen
+        return {}
+    return {k: meta[k] for k in ("license", "license_name", "license_link") if k in meta}
+
+
+def taken(plan: Plan, snap: Snapshot) -> list[str]:
+    items = ["configuration files", "tokenizer, processor and scheduler files (verbatim)"]
+    stats = [
+        f"{n or '.'}: {', '.join(cp.statistics)}"
+        for n, cp in plan.components.items()
+        if cp.statistics
+    ]
+    if stats:
+        items.append("running statistics of the latent space (" + "; ".join(stats) + ")")
+    return items
+
+
+def _write_card(snap: Snapshot, plan: Plan, out: Path) -> None:
+    lic = licence_of(snap)
+    lib = "transformers" if plan.layout.kind == "transformers-model" else "diffusers"
+    front = ["---", f"library_name: {lib}"]
+    for k, v in lic.items():
+        front.append(f"{k}: {v}")
+    if not snap.is_local:
+        front.append(f"base_model: {snap.source}")
+    front += [
+        "tags:",
+        "- doubler",
+        "- test-double",
+        "- random-weights",
+        f"- doubler-{plan.level}",
+        "---",
+    ]
+    orig = sum(c.orig_params or 0 for c in plan.components.values())
+    body = f"""
+# Double of `{snap.source}` ({plan.level}: shape)
+
+A small **double** of [`{snap.source}`]: it loads with the same classes, takes the same inputs
+and returns the same shapes, but its weights are **random**. It is meant for tests and for
+research on code paths, not for generating anything.
+
+- Built with [doubler](https://github.com/sandner-art/doubler) {__version__}
+  from `{snap.source}`{f" at `{snap.revision}`" if snap.revision else ""}.
+- Size: {fmt_size(plan.total_bytes)}, {fmt_params(sum(c.params for c in plan.components.values()))} parameters
+  (original: {fmt_params(orig) if orig else "unknown"} parameters).
+- Taken from the original: {"; ".join(taken(plan, snap))}. No weights.
+- Original licence: {lic.get("license_name") or lic.get("license") or "not stated in its model card"}.
+  The files copied verbatim carry their own terms; check them before you publish this double.
+
+What it keeps and what it does not is measured in [`fidelity.md`](fidelity.md); every config
+change and its reason is in `{META_DIR}/plan.json`.
+"""
+    (out / "README.md").write_text("\n".join(front) + "\n" + body, encoding="utf-8")

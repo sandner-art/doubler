@@ -1,0 +1,19 @@
+# Changelog
+
+## 0.1.0.dev0 (2026-12-03)
+
+First session.
+
+- `make(source, level, budget, out)` and the `doubler` CLI (`make`, `plan`, `report`, `gguf`).
+- Configs-only snapshots of Hub repos or local folders; weights described from safetensors
+  headers (dtype, parameter counts) and read by byte range only for latent BN statistics.
+- L0 shrink rules: generic transformer stacks (by field names), CLIP/SigLIP, vision-language
+  models (Qwen2.5-VL, Qwen3-VL), backbones (DINOv2/v3), UNets, VAEs (KL, FLUX.2, Wan/Qwen-Image),
+  diffusion transformers (FLUX.1/2/3, SD3, Qwen-Image, and others by field names).
+- Pipeline wiring: read layers from pipeline defaults (FLUX.2, FLUX.2 [klein], FLUX.3 modular),
+  coupling widths re-derived from the original's relations, SDXL micro-conditioning, SD3's T5 floor.
+- Budget search on the meta device: head-size halving where it helps, then uniform widening.
+- Fidelity report v1 (`fidelity.json`, `fidelity.md`): interface, layout, numerics, behaviour,
+  licence groups; recomputable from the double's folder alone.
+- GGUF export of a component (diffusers key names).
+- Offline fixtures for 12 model layouts, Hub tests (configs only), GRADIENT compatibility run.

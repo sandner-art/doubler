@@ -1,0 +1,600 @@
+"""The fidelity report: which properties of the original a double keeps, measured.
+
+Every check has a group (interface, layout, numerics, behaviour, licence), a status
+(pass / fail / warn / skip / info) and a detail line. The report is computed from the double's
+folder alone: the original configs are kept in ``_doubler/original`` and the hashes of every
+file copied verbatim in ``_doubler/plan.json``, so a published double can be re-checked by
+anyone. With the original's snapshot at hand (as in ``make``), BN statistics are compared too.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import math
+import traceback
+import warnings
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from . import __version__
+from .build import META_DIR, sha256
+from .layout import SCHEDULER, TOKENIZER, detect, resolve_class
+from .sizes import fmt_params, fmt_size, torch_dtype_name
+from .snapshot import Snapshot
+
+PASS, FAIL, WARN, SKIP, INFO = "pass", "fail", "warn", "skip", "info"
+GROUPS = ("interface", "layout", "numerics", "behaviour", "licence")
+
+
+@dataclass
+class Check:
+    group: str
+    id: str
+    status: str
+    detail: str
+    component: str = ""
+
+
+class Report:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        doc = json.loads((self.path / META_DIR / "plan.json").read_text(encoding="utf-8"))
+        self.doc = doc
+        self.plan = doc["plan"]
+        self.checks: list[Check] = []
+        self.double = Snapshot.load(self.path)
+        self.layout = detect(self.double)
+        self.orig_root = self.path / META_DIR / "original"
+
+    def add(self, group, cid, status, detail, component=""):
+        self.checks.append(Check(group, cid, status, detail, component))
+
+    def orig_config(self, rel: str) -> dict | None:
+        p = self.orig_root / rel
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+    def comp_plan(self, name: str) -> dict:
+        return self.plan["components"][name or "."]
+
+    # ------------------------------------------------------------------ interface
+    def check_configs(self) -> None:
+        for name in self.layout.models:
+            comp = self.layout.components[name]
+            orig, new = self.orig_config(comp.config_file), comp.config
+            declared = {c["field"] for c in self.comp_plan(name)["changes"]}
+            diffs = _diff(orig or {}, new or {})
+            undeclared = [
+                d for d in diffs if not any(d == f or d.startswith(f + ".") for f in declared)
+            ]
+            kept = len(_flatten(orig or {})) - len(diffs)
+            if undeclared:
+                self.add("interface", "config.declared", FAIL,
+                         f"undeclared config changes: {', '.join(undeclared[:8])}", name)  # fmt: skip
+            else:
+                self.add("interface", "config.declared", PASS,
+                         f"{kept} fields kept, {len(diffs)} changed, each with a recorded reason", name)  # fmt: skip
+
+    def check_files(self) -> None:
+        copied = self.doc.get("copied_files", {})
+        bad = [
+            rel
+            for rel, h in copied.items()
+            if not (self.path / rel).is_file() or sha256(self.path / rel) != h
+        ]
+        if bad:
+            self.add(
+                "interface",
+                "files.verbatim",
+                FAIL,
+                f"differ from the original: {', '.join(bad[:8])}",
+            )
+        else:
+            kinds = sorted({_file_kind(r) for r in copied})
+            self.add("interface", "files.verbatim", PASS,
+                     f"{len(copied)} files byte-identical to the original ({', '.join(kinds)})")  # fmt: skip
+
+    def check_loads(self) -> dict:
+        import torch
+
+        loaded = {}
+        for name in self.layout.models:
+            comp = self.layout.components[name]
+            cp = self.comp_plan(name)
+            try:
+                cls = resolve_class(comp.library, comp.class_name)
+                kw = {"subfolder": comp.subfolder} if comp.subfolder else {}
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    m = cls.from_pretrained(str(self.path), torch_dtype=getattr(torch, cp["dtype"]), **kw) \
+                        if comp.library == "diffusers" else cls.from_pretrained(str(self.path), dtype="auto", **kw)  # fmt: skip
+                loaded[name] = m
+                dts = sorted({str(p.dtype).replace("torch.", "") for p in m.parameters()})
+                orig_dt = _dominant(cp.get("original_dtypes"))
+                note = f"loads as {comp.class_name}; weights {'/'.join(dts)}"
+                status = PASS
+                if orig_dt and torch_dtype_name(orig_dt) not in dts:
+                    status, note = WARN, note + f" (original {torch_dtype_name(orig_dt)})"
+                elif not orig_dt:
+                    note += f" (dtype from {cp['dtype_source']})"
+                self.add("interface", "load", status, note, name)
+            except Exception as ex:  # noqa: BLE001
+                self.add("interface", "load", FAIL, f"{type(ex).__name__}: {ex}", name)
+        return loaded
+
+    def check_tokenizers(self, loaded: dict) -> None:
+        from transformers import AutoTokenizer
+
+        folders = [
+            (n, c.subfolder) for n, c in self.layout.components.items() if c.kind == TOKENIZER
+        ]
+        if self.layout.kind == "transformers-model" and any(
+            (self.path / f).is_file()
+            for f in ("tokenizer.json", "tokenizer_config.json", "vocab.json")
+        ):
+            folders.append(("", ""))
+        if (
+            self.layout.kind == "modular-pipeline"
+            and (self.path / "text_encoder" / "tokenizer_config.json").is_file()
+        ):
+            folders.append(("tokenizer", "text_encoder"))
+        text = "a lighthouse on a rocky coast at sunset, 1024 x 768"
+        for name, sub in folders:
+            try:
+                tok = AutoTokenizer.from_pretrained(str(self.path / sub) if sub else str(self.path))
+                ids = tok(text)["input_ids"]
+                back = tok.decode(ids, skip_special_tokens=True)
+                same = _norm(back) == _norm(text)
+                vocab = self._embedding_rows(name, loaded)
+                top = max(ids) if ids else 0
+                detail = f"{type(tok).__name__}, {len(tok)} tokens; round trip {'exact' if same else 'lossy'}"
+                status = PASS if same or "CLIP" in type(tok).__name__ else WARN
+                if vocab is not None:
+                    detail += f"; max id {top} < embedding rows {vocab}"
+                    if top >= vocab or len(tok) > vocab:
+                        status, detail = FAIL, detail.replace("<", "NOT <")
+                if getattr(tok, "chat_template", None):
+                    detail += "; chat template present"
+                self.add("interface", "tokenizer", status, detail, name or ".")
+            except Exception as ex:  # noqa: BLE001
+                self.add("interface", "tokenizer", FAIL, f"{type(ex).__name__}: {ex}", name or ".")
+
+    def _embedding_rows(self, tok_name: str, loaded: dict):
+        enc = {"tokenizer": "text_encoder", "": ""}.get(
+            tok_name, tok_name.replace("tokenizer", "text_encoder")
+        )
+        m = loaded.get(enc)
+        if m is None or not hasattr(m, "get_input_embeddings"):
+            return None
+        try:
+            return m.get_input_embeddings().weight.shape[0]
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ------------------------------------------------------------------ layout
+    def check_layout(self) -> None:
+        for name in self.layout.models:
+            comp = self.layout.components[name]
+            orig, new = self.orig_config(comp.config_file) or {}, comp.config or {}
+            if (
+                "block_out_channels" in orig
+                and comp.library == "diffusers"
+                and "latent_channels" in orig
+            ):
+                a, b = _vae_scale(orig), _vae_scale(new)
+                self.add(
+                    "layout",
+                    "vae.scale_factor",
+                    PASS if a == b else FAIL,
+                    f"{b} (original {a})",
+                    name,
+                )
+            if "temperal_downsample" in orig:
+                a, b = 2 ** len(orig["temperal_downsample"]), 2 ** len(new["temperal_downsample"])
+                self.add(
+                    "layout",
+                    "vae.scale_factor",
+                    PASS if a == b else FAIL,
+                    f"{b} (original {a})",
+                    name,
+                )
+            keys = [k for k in ("latent_channels", "z_dim", "scaling_factor", "shift_factor", "latents_mean",
+                                "latents_std", "patch_size", "in_channels", "out_channels", "cond_in_channels",
+                                "sample_size", "pos_embed_max_size", "guidance_embeds", "flow_map")
+                    if k in orig]  # fmt: skip
+            if keys:
+                diff = [k for k in keys if orig.get(k) != new.get(k)]
+                self.add("layout", "io.kept", FAIL if diff else PASS,
+                         f"changed: {', '.join(diff)}" if diff else f"kept: {', '.join(keys)}", name)  # fmt: skip
+            for rk in ("axes_dims_rope", "axes_dims"):
+                if rk in orig:
+                    same = list(orig[rk]) == list(new.get(rk, []))
+                    self.add("layout", "rope", PASS if same else WARN,
+                             f"{rk} {new.get(rk)}" + ("" if same else f" (original {orig[rk]}; head size reduced to fit the budget)"),
+                             name)  # fmt: skip
+            mro, mrn = _mrope(orig), _mrope(new)
+            if mro:
+                self.add("layout", "rope", PASS if mro == mrn else WARN,
+                         f"mrope_section {mrn}" + ("" if mro == mrn else f" (original {mro}; head size reduced)"), name)  # fmt: skip
+        for name, tap in self.plan.get("taps", {}).items():
+            comp = self.layout.components.get(name)
+            if comp is None or comp.config is None:
+                continue
+            depth = _layers(comp.config)
+            ok = depth is not None and depth >= max(tap["indices"])
+            self.add("layout", "taps", PASS if ok else FAIL,
+                     f"reads hidden_states{tap['indices']}; double has {depth} layers ({tap['source']})", name)  # fmt: skip
+
+    def check_schedulers(self) -> None:
+        for name, comp in self.layout.components.items():
+            if comp.kind != SCHEDULER or comp.config is None:
+                continue
+            orig = self.orig_config(comp.config_file)
+            try:
+                cls = resolve_class(comp.library, comp.class_name)
+                a, b = cls.from_config(orig), cls.from_config(comp.config)
+                same = []
+                for n in (4, 16, 28):
+                    kw = {"mu": 1.0} if getattr(a.config, "use_dynamic_shifting", False) else {}
+                    a.set_timesteps(n, **kw)
+                    b.set_timesteps(n, **kw)
+                    sa = getattr(a, "sigmas", None)
+                    sb = getattr(b, "sigmas", None)
+                    eq = (sa is None and sb is None) or (sa is not None and sb is not None and sa.shape == sb.shape
+                                                         and bool((sa == sb).all()))  # fmt: skip
+                    eq = eq and bool((a.timesteps == b.timesteps).all())
+                    same.append(eq)
+                self.add("layout", "scheduler.sigmas", PASS if all(same) else FAIL,
+                         f"{comp.class_name}: timesteps and sigmas equal for 4/16/28 steps" if all(same)
+                         else f"differ at {[n for n, s in zip((4, 16, 28), same, strict=True) if not s]} steps", name)  # fmt: skip
+            except Exception as ex:  # noqa: BLE001
+                self.add("layout", "scheduler.sigmas", FAIL, f"{type(ex).__name__}: {ex}", name)
+
+    def check_statistics(self, loaded: dict, snap: Snapshot | None) -> None:
+        for name, cp in self.plan["components"].items():
+            stats = cp.get("statistics_copied") or []
+            if not stats:
+                continue
+            name = "" if name == "." else name
+            detail = f"{len(stats)} tensors copied verbatim: {', '.join(stats)}"
+            if snap is not None and name in loaded:
+                orig = snap.read_tensors(stats, self.layout.components[name].subfolder)
+                bufs = dict(loaded[name].named_buffers())
+                ok = all(bool((bufs[n].float().cpu() == orig[n].float().to(bufs[n].dtype).float()).all())
+                         for n in orig)  # fmt: skip
+                self.add(
+                    "layout",
+                    "latent.statistics",
+                    PASS if ok else FAIL,
+                    detail + ("" if ok else " (values differ)"),
+                    name,
+                )
+            else:
+                self.add("layout", "latent.statistics", INFO, detail + " (not re-read)", name)
+
+    # ------------------------------------------------------------------ running it
+    def check_run(self, run: bool) -> None:
+        if not run:
+            self.add("interface", "run", SKIP, "not run (run=False)")
+            return
+        try:
+            if self.layout.kind == "diffusers-pipeline":
+                self.add("interface", "run", *self._run_pipeline())
+            elif self.layout.kind == "transformers-model":
+                self.add("interface", "run", *self._run_transformers())
+            elif self.layout.kind == "modular-pipeline":
+                self.add("interface", "run", SKIP, "modular pipelines load components by their index; "
+                         "run them with your own loader (components load individually above)")  # fmt: skip
+            else:
+                self.add("interface", "run", SKIP, "single diffusers model: no generic inputs")
+        except Exception as ex:  # noqa: BLE001
+            tb = traceback.format_exc(limit=-2).strip().splitlines()[-1]
+            self.add("interface", "run", FAIL, f"{type(ex).__name__}: {ex} [{tb}]")
+
+    def _run_pipeline(self):
+        import numpy as np
+        import torch
+        from diffusers import DiffusionPipeline
+
+        dt = None
+        for name in self.layout.models:
+            if name in ("unet", "transformer"):
+                dt = getattr(torch, self.comp_plan(name)["dtype"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pipe = DiffusionPipeline.from_pretrained(
+                str(self.path), torch_dtype=dt or torch.float32
+            )
+        pipe.set_progress_bar_config(disable=True)
+        orig_cls = (self.orig_config(self.layout.index_file) or {}).get("_class_name")
+        if type(pipe).__name__ != orig_cls:
+            return FAIL, f"loads as {type(pipe).__name__}, original {orig_cls}"
+        size = 64 if "unet" in self.layout.models else 128
+        out = pipe(prompt="a lighthouse on a rocky coast", num_inference_steps=2, height=size, width=size,
+                   output_type="np", generator=torch.Generator().manual_seed(0))  # fmt: skip
+        img = np.asarray(out.images)
+        ok = img.shape == (1, size, size, 3) and bool(np.isfinite(img).all())
+        return (PASS if ok else FAIL), (f"{type(pipe).__name__} runs (2 steps, {size}x{size}, {dt}): "
+                                        f"images {tuple(img.shape)}, finite {bool(np.isfinite(img).all())}")  # fmt: skip
+
+    def _run_transformers(self):
+        import torch
+        from transformers import AutoTokenizer
+
+        comp = self.layout.components[""]
+        cls = resolve_class("transformers", comp.class_name)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = cls.from_pretrained(str(self.path), dtype="auto").eval()
+        cfg = comp.config
+        vocab = cfg.get("vocab_size") or (cfg.get("text_config") or {}).get("vocab_size")
+        has_tok = any(
+            (self.path / f).is_file()
+            for f in ("tokenizer.json", "tokenizer_config.json", "vocab.json", "spiece.model")
+        )
+        tok = AutoTokenizer.from_pretrained(str(self.path)) if has_tok else None
+        text = "Hello, double."
+        if (
+            tok is not None
+            and hasattr(model, "generate")
+            and ("CausalLM" in comp.class_name or "ConditionalGeneration" in comp.class_name)
+        ):
+            enc = tok(text, return_tensors="pt")
+            with torch.no_grad():
+                logits = model(**enc).logits
+                gen = model.generate(**enc, max_new_tokens=4, do_sample=False)
+            ok = logits.shape[-1] >= (vocab or 0) and gen.shape[0] == 1
+            return (
+                PASS if ok else FAIL
+            ), f"logits {tuple(logits.shape)} (vocab {vocab}); generate -> {tuple(gen.shape)}"
+        shapes = []
+        dtype = next(model.parameters()).dtype
+        vis = cfg.get("vision_config") or cfg
+        img = vis.get("image_size") or 224
+        img = img[0] if isinstance(img, list) else img
+        ch = vis.get("num_channels") or 3
+        pixels = torch.randn(1, ch, img, img, dtype=dtype)
+        with torch.no_grad():
+            if hasattr(model, "get_image_features") and hasattr(model, "get_text_features"):
+                ids = (
+                    tok(text, return_tensors="pt")["input_ids"]
+                    if tok is not None
+                    else torch.tensor([[1, 2, 3]])
+                )
+                t = model.get_text_features(input_ids=ids)
+                v = model.get_image_features(pixel_values=pixels)
+                t = getattr(t, "pooler_output", t)
+                v = getattr(v, "pooler_output", v)
+                shapes = [
+                    f"text features {tuple(t.shape)}",
+                    f"image features {tuple(v.shape)} ({img}x{img})",
+                ]
+            elif "pixel_values" in inspect.signature(model.forward).parameters:
+                h = model(pixel_values=pixels).last_hidden_state
+                shapes = [f"last_hidden_state {tuple(h.shape)} on a {img}x{img} image"]
+            else:
+                ids = (
+                    tok(text, return_tensors="pt")["input_ids"]
+                    if tok is not None
+                    else torch.tensor([[1, 2, 3]])
+                )
+                h = model(input_ids=ids).last_hidden_state
+                shapes = [f"last_hidden_state {tuple(h.shape)}"]
+        return PASS, "forward: " + "; ".join(shapes)
+
+    # ------------------------------------------------------------------ numerics, behaviour, licence
+    def check_numerics(self) -> None:
+        total = sum(c["bytes"] for c in self.plan["components"].values())
+        orig = sum(c.get("original_params") or 0 for c in self.plan["components"].values())
+        params = sum(c["params"] for c in self.plan["components"].values())
+        budget = self.plan["budget"]
+        self.add("numerics", "size", PASS if total <= budget else WARN,
+                 f"{fmt_size(total)} ({fmt_params(params)} params) for a budget of {fmt_size(budget)}; "
+                 f"original {fmt_params(orig) if orig else 'unknown'} params"
+                 + (f" ({params / orig:.4%})" if orig else ""))  # fmt: skip
+        self.add(
+            "numerics",
+            "activation.scale",
+            SKIP,
+            "per-layer RMS ratio to the original: measured from L1",
+        )
+        self.add(
+            "numerics",
+            "fp16.overflow",
+            SKIP,
+            "fp16 overflow behaviour: needs calibrated scales (L1)",
+        )
+
+    def check_behaviour(self) -> None:
+        lvl = self.plan["level"]
+        self.add("behaviour", "behaviour", SKIP,
+                 f"{lvl} doubles have random weights: no prompt following, settling or CFG response (L2)")  # fmt: skip
+        if any(
+            "CausalLM" in c["class"] or "ConditionalGeneration" in c["class"]
+            for c in self.plan["components"].values()
+        ):
+            self.add("behaviour", "generation.length", INFO,
+                     "random language models stop at once or never; generation_config.json kept verbatim")  # fmt: skip
+
+    def check_licence(self) -> None:
+        lic = self.doc.get("licence") or {}
+        name = lic.get("license_name") or lic.get("license") or "not stated in the model card"
+        self.add(
+            "licence",
+            "licence",
+            INFO,
+            f"original licence: {name}; taken: {'; '.join(self.doc.get('taken', []))}",
+        )
+
+    # ------------------------------------------------------------------ output
+    def to_dict(self) -> dict:
+        counts = {
+            s: sum(c.status == s for c in self.checks) for s in (PASS, FAIL, WARN, SKIP, INFO)
+        }
+        changes = [c for cp in self.plan["components"].values() for c in cp["changes"]]
+        kinds: dict[str, int] = {}
+        for c in changes:
+            kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
+        return {
+            "doubler": __version__,
+            "source": self.doc["snapshot"]["source"],
+            "revision": self.doc["snapshot"].get("revision"),
+            "level": self.plan["level"],
+            "summary": counts,
+            "changes_by_kind": kinds,
+            "checks": [asdict(c) for c in self.checks],
+        }
+
+
+def write_report(path: str | Path, snap: Snapshot | None = None, run: bool = True) -> dict:
+    from .api import quiet
+
+    quiet()
+    rep = Report(Path(path))
+    rep.check_configs()
+    rep.check_files()
+    loaded = rep.check_loads()
+    rep.check_tokenizers(loaded)
+    rep.check_run(run)
+    rep.check_layout()
+    rep.check_schedulers()
+    rep.check_statistics(loaded, snap)
+    rep.check_numerics()
+    rep.check_behaviour()
+    rep.check_licence()
+    d = rep.to_dict()
+    Path(path, "fidelity.json").write_text(
+        json.dumps(d, indent=2, default=str) + "\n", encoding="utf-8"
+    )
+    Path(path, "fidelity.md").write_text(to_markdown(d, rep.plan), encoding="utf-8")
+    return d
+
+
+ICON = {PASS: "✅", FAIL: "❌", WARN: "⚠️", SKIP: "➖", INFO: "ℹ️"}
+
+
+def to_markdown(d: dict, plan: dict) -> str:
+    s = d["summary"]
+    lines = [
+        f"# Fidelity report: double of `{d['source']}` ({d['level']})", "",
+        f"doubler {d['doubler']} · revision `{d.get('revision') or 'local'}` · "
+        f"{s['pass']} pass · {s['fail']} fail · {s['warn']} warn · {s['skip']} not measured at this level", "",
+    ]  # fmt: skip
+    for g in GROUPS:
+        rows = [c for c in d["checks"] if c["group"] == g]
+        if not rows:
+            continue
+        lines += [
+            f"## {g.capitalize()}",
+            "",
+            "| | check | component | detail |",
+            "|---|---|---|---|",
+        ]
+        for c in rows:
+            detail = str(c["detail"]).replace("|", "\\|")
+            lines.append(
+                f"| {ICON[c['status']]} | {c['id']} | {c['component'] or '·'} | {detail} |"
+            )
+        lines.append("")
+    lines += ["## Config changes", "", "| component | field | original | double | kind | reason |",
+              "|---|---|---|---|---|---|"]  # fmt: skip
+    for name, cp in plan["components"].items():
+        for c in cp["changes"]:
+            lines.append(f"| {name} | `{c['field']}` | {_short(c['original'])} | {_short(c['double'])} | "
+                         f"{c['kind']} | {c['reason']} |")  # fmt: skip
+    lines += ["", "## Components", "", "| component | class | dtype | params | original params | knobs |",
+              "|---|---|---|---|---|---|"]  # fmt: skip
+    for name, cp in plan["components"].items():
+        op = cp.get("original_params")
+        k = cp["knobs"]
+        lines.append(f"| {name} | {cp['class']} | {cp['dtype']} | {fmt_params(cp['params'])} | "
+                     f"{fmt_params(op) if op else '?'} | s={k['s']} r={k['r']} |")  # fmt: skip
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- helpers
+def _flatten(d: dict, prefix: str = "") -> dict:
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out.update(_flatten(v, f"{prefix}{k}."))
+        else:
+            out[f"{prefix}{k}"] = v
+    return out
+
+
+def _diff(a: dict, b: dict) -> list[str]:
+    fa, fb = _flatten(a), _flatten(b)
+    out = []
+    for k in sorted(set(fa) | set(fb)):
+        if _jsonish(fa.get(k)) != _jsonish(fb.get(k)):
+            out.append(k)
+    return out
+
+
+def _jsonish(v):
+    if isinstance(v, tuple):
+        return [_jsonish(x) for x in v]
+    if isinstance(v, list):
+        return [_jsonish(x) for x in v]
+    if isinstance(v, float) and math.isnan(v):
+        return "nan"
+    return v
+
+
+def _vae_scale(cfg: dict) -> int:
+    return 2 ** (len(cfg["block_out_channels"]) - 1)
+
+
+def _mrope(cfg: dict):
+    for c in (cfg, cfg.get("text_config") or {}):
+        for key in ("rope_scaling", "rope_parameters"):
+            if isinstance(c.get(key), dict) and "mrope_section" in c[key]:
+                return list(c[key]["mrope_section"])
+    return None
+
+
+def _layers(cfg: dict):
+    t = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    for k in ("num_hidden_layers", "num_layers", "n_layer"):
+        if isinstance(t.get(k), int):
+            return t[k]
+    return None
+
+
+def _dominant(d: dict | None):
+    if not d:
+        return None
+    return max(d.items(), key=lambda kv: kv[1])[0]
+
+
+def _norm(s: str) -> str:
+    return " ".join(s.lower().replace(" ,", ",").split())
+
+
+def _file_kind(rel: str) -> str:
+    base = rel.rsplit("/", 1)[-1]
+    if "scheduler" in rel:
+        return "scheduler"
+    if base == "generation_config.json":
+        return "generation config"
+    if (
+        "token" in base
+        or base in ("vocab.json", "merges.txt", "spiece.model")
+        or base.endswith(".tiktoken")
+    ):
+        return "tokenizer"
+    if "template" in base or base.endswith(".jinja"):
+        return "chat template"
+    if "processor" in base or "preprocessor" in base:
+        return "processor"
+    if "index" in base:
+        return "index"
+    if base.startswith("LICENSE"):
+        return "licence"
+    return "other"
+
+
+def _short(v) -> str:
+    s = json.dumps(v, default=str)
+    return f"`{s if len(s) <= 40 else s[:37] + '...'}`"

@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # weekly: catch drift in diffusers/transformers and on the Hub
+  workflow_dispatch:
+
+jobs:
+  offline:
+    # configs-only fixtures: no network beyond pip
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install (CPU torch)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+      - run: ruff check src tests
+      - run: python tests/fixtures/build_fixtures.py && git diff --exit-code -- tests/fixtures
+      - run: pytest -q
+
+  hub:
+    # real repos, configs and safetensors headers only (never weights)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+      - run: pytest -q -m hub
+
+  gradient:
+    # GRADIENT's own test suite with L0 doubles in place of its tiny models.
+    # Informational until GRADIENT's layout-specific tests are adapted (docs/gradient-compat.md).
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: sandner-art/GRADIENT
+          path: gradient
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]" -e "./gradient[dev]"
+      - run: >-
+          bash scripts/gradient_compat.sh ./gradient -q
+          --deselect tests/test_queue.py::test_event_stream
+          --deselect tests/test_quiet_startup.py::test_ctrl_c_ends_streams_and_stops_the_running_job

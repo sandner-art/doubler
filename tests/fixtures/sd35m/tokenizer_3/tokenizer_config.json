@@ -1,0 +1,8 @@
+{
+  "tokenizer_class": "T5Tokenizer",
+  "eos_token": "</s>",
+  "pad_token": "<pad>",
+  "unk_token": "<unk>",
+  "model_max_length": 512,
+  "extra_ids": 0
+}

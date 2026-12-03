@@ -1,0 +1,87 @@
+# GRADIENT's test suite on L0 doubles (2026-12-03)
+
+`scripts/gradient_compat.sh` runs GRADIENT's own tests with `tests/helpers.py` replaced by
+`examples/gradient_helpers.py`, which builds L0 doubles (from doubler's offline fixtures) instead
+of GRADIENT's hand-written tiny models. Same machine, same packages (diffusers 0.43.0,
+transformers 5.25.1, torch 2.15 CPU), two SSE streaming tests deselected in both runs because
+they hang in the sandbox regardless of the model.
+
+| Run | Passed | Failed | Skipped |
+|---|---|---|---|
+| GRADIENT's tiny models | all | 0 | 5 (torchao, checkout) |
+| L0 doubles | 333 | 24 | 5 |
+
+The 24 failures are the useful part. None is a crash in a double; they fall into four groups.
+
+## 1. Real-model behaviour the tiny models hid (7 tests)
+
+**SD 1.5's own scheduler calls the UNet steps + 1 times.** GRADIENT's tiny SD uses
+`EulerDiscreteScheduler`; the real `stable-diffusion-v1-5` ships `PNDMScheduler` with
+`skip_prk_steps`, whose timesteps have length `num_inference_steps + 1`. Tests that count
+callbacks, applied guidance steps or preview frames per step see 5 for 4 steps:
+
+- `test_queue.py::test_submit_runs_and_saves`, `::test_live_preview`
+- `test_regions.py::test_the_same_prompt_everywhere_is_a_plain_render`,
+  `::test_without_cfg_the_whole_batch_is_conditional[1.0]`
+- `test_lab_maps.py::test_guidance_map` (7 entries for 6 steps)
+- `test_refocus.py::test_spatial_guidance_equals_the_scale_it_asks_for` (applied 7, expected 6)
+
+This is what a user loading the real SD 1.5 with its default scheduler gets; step counting in
+GRADIENT (progress, previews, per-step maps) should not assume one model call per step.
+
+**Seamless tiling is shift-equivariant only at the UNet's total stride.**
+`test_tiling.py::test_circular_padding_makes_the_render_shift_equivariant` and `::test_one_axis_only`
+roll the latents by (4, 6). With circular padding, a UNet is equivariant to shifts that are
+multiples of its total downsampling (2 for the tiny 2-level UNet, 8 latent pixels for SD 1.5's
+4 levels). The property the test states holds for the real model only at multiples of 8.
+
+## 2. Tests written against the tiny layout (11 tests)
+
+- **VAE scale factor and latent channels** (the brief's first lesson):
+  `test_flux3.py::test_steps_reach_probes_and_the_preview` expects `(1, 256, 16)` latent tokens,
+  `::test_pack_inverts_unpack` builds 256 tokens for a 4 x 4 grid: both encode the tiny FLUX.3
+  VAE (2 levels, 4 latent channels). The real layout (8x, 32 channels, 2x2 patchify) gives
+  `(1, 16, 128)` at 64 px.
+- **Layer names that do not exist on the real model**: `test_injection.py` injects into
+  `up_blocks.0.attentions.1`; real SD 1.5's `up_blocks.0` is an `UpBlock2D` with no attention
+  (the tiny UNet's first up block happens to be a cross-attention block).
+- **Block counts**: `test_concept_attention.py` (4 tests) expects 4 double and 3 single FLUX.2
+  blocks, token positions from the word-level tokenizer, and the message "0-3". The doubles have
+  2 + 2 blocks (`min_layers=2`) and the real BPE tokenizer.
+- **Hard-coded widths**: `test_embed.py` (CLIP width 16), `test_embeddings.py` (3 tests:
+  textual-inversion files of width 16 refused by the width-128 text encoder, which GRADIENT
+  correctly reports as a misfit), `test_prompt_syntax.py::test_long_prompts_and_weights`.
+
+These would fail on the real models too; they are candidates for tests that read sizes from the
+loaded model instead of constants.
+
+## 3. A GGUF path not exercised before (3 tests)
+
+`test_flux3.py::test_gguf_only_download_renders_with_a_gguf`,
+`test_flux3_explorer.py::test_a_gguf`, `test_quantization.py::test_precision_says_a_for_gguf_model_needs_one`:
+
+```
+diffusers/quantizers/gguf/utils.py:616 forward_native
+RuntimeError: expected m1 and m2 to have the same dtype, but got: unsigned char != c10::BFloat16
+  at Flux3Transformer2DModel.forward -> self.timestep_embedder(...) -> linear_1
+```
+
+A Q8_0 weight reaches `F.linear` without being dequantized. Loading the same GGUF with
+`Flux3Transformer2DModel.from_single_file(..., GGUFQuantizationConfig(compute_dtype=bf16))` and
+calling `timestep_embedder` directly works (the parameter is a `GGUFParameter`, quant type 8), so
+the parameter loses its GGUF wrapper somewhere in GRADIENT's FLUX.3 pipeline after loading.
+The double's widths (multiples of 32) make many more tensors quantizable than the tiny model's
+8/16-wide layers, which is likely why the path never ran before. Not yet diagnosed further.
+
+## 4. A test that expects a warning (1 test)
+
+`test_quiet_startup.py::test_loading_and_branches_are_quiet` expects GRADIENT to have silenced a
+"modules that should be kept in float32: ['norm']" warning that the tiny model triggers; the
+doubles do not trigger it, so the list of silenced messages is empty.
+
+## Next
+
+- make the step-counting and tiling tests scheduler- and stride-aware (group 1) and size-aware
+  (group 2) in GRADIENT, then make the compat job required;
+- diagnose the FLUX.3 GGUF dequantization (group 3);
+- a `--min-layers 4` variant for tests that address specific blocks.

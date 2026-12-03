@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "doubler"
+version = "0.1.0.dev0"
+description = "Small, measured doubles of diffusion and language models: same code paths, same layouts, a fidelity report."
+authors = [{ name = "Daniel Sandner", email = "news@sandner.art" }]
+license = "Apache-2.0"
+readme = "README.md"
+requires-python = ">=3.11"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "torch>=2.4",
+    "safetensors>=0.4",
+    "huggingface_hub>=0.30",
+]
+
+[project.optional-dependencies]
+diffusers = ["diffusers>=0.36", "transformers>=4.57", "accelerate>=1.0", "sentencepiece>=0.2", "protobuf>=4"]
+transformers = ["transformers>=4.57", "sentencepiece>=0.2", "protobuf>=4"]
+gguf = ["gguf>=0.10"]
+all = ["doubler[diffusers,gguf]"]
+dev = ["doubler[all]", "pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+doubler = "doubler.cli:main"
+
+[project.urls]
+Repository = "https://github.com/sandner-art/doubler"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/doubler"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "hub: reads configs (never weights) from the Hugging Face Hub",
+    "slow: runs whole pipelines",
+]
+addopts = "-m 'not hub'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "SIM108"]
