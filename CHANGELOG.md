@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0.dev1 (2026-12-03)
+
+- **Vocabulary maps** (`--vocab N`, `doubler.vocab`): the real tokenizer with about N tokens,
+  closed under BPE merges, keeping specials, the alphabet, the pipeline's prompt templates
+  (read from its source), the chat template and the calibration prompts; ids renumbered in
+  order, `vocab_size` and token-id fields of configs and generation configs remapped. The
+  report checks that templates tokenize identically and other text round-trips.
+- **Modular pipelines run from the folder** (`doubler.modular`): FLUX.3 doubles are run by the
+  report and driven by `doubler stats` and L1 calibration (its transformer is calibrated now),
+  with components loaded locally, sub-blocks of absent components (the prompt upsampler)
+  dropped, and a text-only processor where the real one needs torchvision.
+
 ## 0.2.0.dev0 (2026-12-03)
 
 - **L1 (statistics).** `doubler stats` runs an original with its weights on a fixed

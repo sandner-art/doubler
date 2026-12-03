@@ -165,6 +165,45 @@ class Report:
             except Exception as ex:  # noqa: BLE001
                 self.add("interface", "tokenizer", FAIL, f"{type(ex).__name__}: {ex}", name or ".")
 
+    def check_vocab(self) -> None:
+        """Remapped tokenizers: the keep corpus must tokenize into the original's token strings."""
+        from transformers import AutoTokenizer
+
+        general = ("Zebras graze near Kilimanjaro; quantum chromodynamics, onomatopoeia and "
+                   "Brötchen mit Käse — 東京の夜景, 2026-12-03 at 21:59.")  # fmt: skip
+        for enc, v in (self.plan.get("vocab") or {}).items():
+            folder = v["folder"]
+            try:
+                orig = AutoTokenizer.from_pretrained(
+                    str(self.orig_root / folder) if folder else str(self.orig_root)
+                )
+                new = AutoTokenizer.from_pretrained(
+                    str(self.path / folder) if folder else str(self.path)
+                )
+                same = all(
+                    orig.convert_ids_to_tokens(orig(t, add_special_tokens=False)["input_ids"])
+                    == new.convert_ids_to_tokens(new(t, add_special_tokens=False)["input_ids"])
+                    for t in v["corpus"]
+                )
+                lo = len(orig(general, add_special_tokens=False)["input_ids"])
+                ln = len(new(general, add_special_tokens=False)["input_ids"])
+                back = new.decode(
+                    new(general, add_special_tokens=False)["input_ids"]
+                ) == orig.decode(orig(general, add_special_tokens=False)["input_ids"])
+                self.add("interface", "tokenizer.map", PASS if same and back else FAIL,
+                         f"{v['rows']} of {v['original_rows']} rows kept; prompt templates, chat template and "
+                         f"calibration prompts tokenize {'identically' if same else 'DIFFERENTLY'}; other text "
+                         f"{'round-trips' if back else 'does NOT round-trip'} with {ln / max(lo, 1):.2f}x the tokens",
+                         "" if enc == "." else enc)  # fmt: skip
+            except Exception as ex:  # noqa: BLE001
+                self.add(
+                    "interface",
+                    "tokenizer.map",
+                    FAIL,
+                    f"{type(ex).__name__}: {ex}",
+                    "" if enc == "." else enc,
+                )
+
     def _embedding_rows(self, tok_name: str, loaded: dict):
         enc = {"tokenizer": "text_encoder", "": ""}.get(
             tok_name, tok_name.replace("tokenizer", "text_encoder")
@@ -322,8 +361,7 @@ class Report:
             elif self.layout.kind == "transformers-model":
                 self.add("interface", "run", *self._run_transformers())
             elif self.layout.kind == "modular-pipeline":
-                self.add("interface", "run", SKIP, "modular pipelines load components by their index; "
-                         "run them with your own loader (components load individually above)")  # fmt: skip
+                self.add("interface", "run", *self._run_modular())
             else:
                 self.add("interface", "run", SKIP, "single diffusers model: no generic inputs")
         except Exception as ex:  # noqa: BLE001
@@ -355,6 +393,26 @@ class Report:
         ok = img.shape == (1, size, size, 3) and bool(np.isfinite(img).all())
         return (PASS if ok else FAIL), (f"{type(pipe).__name__} runs (2 steps, {size}x{size}, {dt}): "
                                         f"images {tuple(img.shape)}, finite {bool(np.isfinite(img).all())}")  # fmt: skip
+
+    def _run_modular(self):
+        import numpy as np
+        import torch
+
+        from .modular import load
+
+        dt = (
+            getattr(torch, self.comp_plan("transformer")["dtype"])
+            if "transformer" in self.layout.models
+            else torch.float32
+        )
+        pipe = load(self.path, self.layout, dt)
+        size = 128
+        images = pipe(prompt="a lighthouse on a rocky coast", num_inference_steps=2, height=size, width=size,
+                      generator=torch.Generator().manual_seed(0), output="images")  # fmt: skip
+        arr = np.asarray(images[0])
+        ok = arr.shape[:2] == (size, size) and bool(np.isfinite(arr).all())
+        return (PASS if ok else FAIL), (f"{self.layout.pipeline_class} runs from the folder, without the Hub "
+                                        f"(2 steps, {size}x{size}, {dt}): image {arr.shape}")  # fmt: skip
 
     def _run_transformers(self):
         import torch
@@ -547,6 +605,7 @@ def write_report(
     rep.check_files()
     loaded = rep.check_loads()
     rep.check_tokenizers(loaded)
+    rep.check_vocab()
     rep.check_run(run)
     rep.check_layout()
     rep.check_wiring()

@@ -71,6 +71,8 @@ def test_vae_batch_norm_statistics_copied(built):
 
 def test_modular_index_kept_and_components_load(built):
     d = built("flux3-klein")
+    run = [c for c in d.report["checks"] if c["id"] == "run"][0]
+    assert run["status"] == "pass" and "without the Hub" in run["detail"], run
     idx = json.loads((d.path / "modular_model_index.json").read_text())
     assert idx["_blocks_class_name"] == "Flux3DistilledAutoBlocks"
     loads = [c for c in d.report["checks"] if c["id"] == "load"]

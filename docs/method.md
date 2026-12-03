@@ -89,9 +89,29 @@ Every candidate config is instantiated on PyTorch's `meta` device to count bytes
 3. While under budget: widen everything together (`s += 1`).
 
 Vocabulary embeddings are the floor: a double keeps the real tokenizer and therefore every
-embedding row (Qwen: 151 936 rows). See 6.1.
+embedding row (Qwen: 151 936 rows), unless a vocabulary map is asked for (3.5).
 
-### 3.5 Output
+### 3.5 Vocabulary maps (optional)
+
+With the real tokenizer every embedding row stays (Qwen: 151 936), and for pipelines with
+language-model encoders the rows take most of a small budget, forcing tiny head sizes.
+`--vocab N` keeps a *closed* subset of about N tokens instead: every special and added token,
+every id a config names, the base alphabet (bytes, single characters, CLIP's end-of-word
+symbols) so any text still tokenizes, every token (with its merge ancestry) of a *keep
+corpus* (the pipeline's prompt templates read from its source, the rendered chat template,
+the calibration prompts, some English), then the most frequent pieces (BPE merges by rank,
+unigram pieces by score). Kept tokens are renumbered in their original order; `vocab_size`
+and every token-id field of the configs and generation config follow the map (changes of kind
+`vocab`). For the keep corpus the new tokenizer yields exactly the original token strings
+(BPE: every merge it applies is kept; unigram: the original best segmentation is still there
+and still best); other text round-trips exactly in more, shorter pieces. The report checks
+both and keeps the original tokenizer in `_doubler/original` to compare against.
+
+On real tokenizers with N = 8192 (Qwen2.5, CLIP, T5): templates tokenize identically, other
+text takes 1.2–1.4× the tokens, and at 50 MB the Qwen-Image text encoder keeps head size 64
+instead of 8, FLUX.1's components double in width.
+
+### 3.6 Output
 
 The double is written in the original layout (diffusers / modular / transformers folders),
 weights as safetensors in the original dtype, configs in the original's JSON structure with
@@ -189,7 +209,8 @@ block, as |log2(double RMS / original RMS)| at the same depth fraction (0 = equa
 | FLUX.2 [klein] | text encoder | 27 | 7.99 | 0.15 | -4.58 | +0.00 |
 | FLUX.2 [klein] | transformer | 6 | 5.46 | 0.00 | -0.02 | -0.00 |
 | FLUX.2 [klein] | VAE latents (std) | – | 2.32 | 0.01 | – | – |
-| FLUX.3 [klein] (modular) | text encoder | 32 | 9.59 | 0.01 | -4.58 | -0.00 |
+| FLUX.3 [klein] (modular) | text encoder | 32 | 9.76 | 0.28 | -4.59 | +0.01 |
+| FLUX.3 [klein] (modular) | transformer | 8 | 8.30 | 0.07 | -0.04 | +0.03 |
 | FLUX.3 [klein] (modular) | VAE latents (std) | – | 2.32 | 0.00 | – | – |
 | Qwen-Image | text encoder | 2 | 1.55 | 0.00 | -2.50 | -0.00 |
 | Qwen-Image | transformer | 4 | 1.78 | 0.00 | -0.01 | -0.00 |
@@ -197,8 +218,9 @@ block, as |log2(double RMS / original RMS)| at the same depth fraction (0 = equa
 
 Output columns are log2(double / original) of the output scale (logits std, noise-prediction or
 last-hidden-state RMS); `–` where the driver does not see the output (CLIP/SigLIP towers are
-called through `get_*_features`). The FLUX.3 transformer is not driven: modular pipelines need
-their own loader, so only its text encoder and VAE are calibrated.
+called through `get_*_features`). Modular pipelines (FLUX.3) run from the double's folder
+through `doubler.modular`, which loads the components locally instead of from the index's Hub
+repos.
 
 The real check is the same comparison against real originals' statistics (`scripts/kaggle_stats.py`).
 
@@ -216,10 +238,8 @@ temperature, but the EOS probability stays random).
 
 ## 6. Research questions
 
-1. **Vocabulary maps.** Embedding rows dominate small doubles of LLM-encoded pipelines
-   (Qwen-Image's text encoder: 152k rows). Keeping the real tokenizer but remapping ids to a
-   compact table (a `vocab_map.json` the tokenizer applies) would let the head size stay at 128.
-   Trade-off: tokenizer files are no longer verbatim.
+1. **Vocabulary maps** (implemented, `--vocab N`, section 3.5). Open: which `N` keeps the
+   most behaviour per byte at L2, where real embedding rows are copied for kept tokens.
 2. **What survives at 1 %, 5 %, 20 %?** Which properties are cheapest to keep (layout ≺ settle
    time ≺ CFG response ≺ prompt following?) and does the order differ between UNets and DiTs?
 3. **Depth fractions.** Is "same output RMS at the same depth fraction" the right L1 target,

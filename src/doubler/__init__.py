@@ -9,7 +9,7 @@ tokenizer and processor classes), takes the same inputs and returns the same sha
 fidelity report says which properties it keeps.
 """
 
-__version__ = "0.2.0.dev0"
+__version__ = "0.2.0.dev1"
 
 from .api import Double, make, plan_double  # noqa: E402
 

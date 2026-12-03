@@ -78,6 +78,7 @@ class Plan:
             "source": self.source, "level": self.level, "budget": self.budget,
             "total_bytes": self.total_bytes, "layout": self.layout.describe(),
             "taps": {n: {"indices": list(t.indices), "source": t.source} for n, t in self.wiring.taps.items()},
+            "vocab": {n or ".": m.to_dict() for n, m in self.wiring.vocab.items()},
             "components": {n or ".": c.to_dict() for n, c in self.components.items()},
             "warnings": self.warnings + self.wiring.notes,
         }  # fmt: skip
@@ -127,7 +128,7 @@ def state_bytes(model, dtype: str) -> tuple[int, int]:
 
 # --------------------------------------------------------------------------- planning
 def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: str | None = None,
-         min_layers: int = 2, statistics: bool = True) -> Plan:  # fmt: skip
+         min_layers: int = 2, statistics: bool = True, vocab: int | None = None) -> Plan:  # fmt: skip
     if level not in ("L0", "L1"):
         raise NotImplementedError(
             f"level {level}: L0 (shape) and L1 (statistics) are implemented; L2 is planned"
@@ -137,6 +138,11 @@ def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: 
         if name not in layout.models:
             wiring.notes.append(f"taps for missing component {name!r} ignored")
             del wiring.taps[name]
+    if vocab:
+        from .calibrate.drive import PROMPTS
+        from .vocab import plan_maps
+
+        wiring.vocab = plan_maps(snap, layout, vocab, PROMPTS)
     names = order(layout)
     knobs = {n: Knobs(0, 0, min_layers) for n in names}
     p = _evaluate(snap, layout, wiring, knobs, dtype, budget, level)
@@ -199,6 +205,10 @@ def _evaluate(snap, layout, wiring, knobs, dtype, budget, level) -> Plan:
             )
         floors = _sd3_floor(layout, name, new_dims, floors)
         rule.shrink(e, knobs[name], floors)
+        if name in wiring.vocab:
+            from .vocab import remap_config
+
+            remap_config(e.cfg, wiring.vocab[name], e)
         if is_denoiser(name, comp.class_name) and orig_dims:
             prior = _prior_wiring(snap).get(name or ".", {})
             for fld, val, why, terms in wire(

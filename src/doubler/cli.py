@@ -19,6 +19,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--token", help="Hub token (gated repos need one to read their configs)")
     p.add_argument("--min-layers", type=int, default=2, help="depth of every stack (default 2)")
     p.add_argument("--no-statistics", action="store_true", help="do not copy latent BN statistics")
+    p.add_argument("--vocab", type=int, help="keep about N tokens per tokenizer (vocabulary map); "
+                   "default: tokenizers verbatim")  # fmt: skip
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -71,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
 
         d = make(a.source, a.level, a.budget, a.out, stats=a.stats, seed=a.seed, dtype=a.dtype, revision=a.revision,
                  token=a.token, min_layers=a.min_layers, statistics=not a.no_statistics,
-                 report=not a.no_report, run=not a.no_run)  # fmt: skip
+                 vocab=a.vocab, report=not a.no_report, run=not a.no_run)  # fmt: skip
         print(f"double: {d.path} ({fmt_size(d.plan.total_bytes)})")
         if d.report:
             print("report:", d.report["summary"], "->", d.path / "fidelity.md")
@@ -81,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         from .api import plan_double
 
         _, p = plan_double(a.source, a.level, a.budget, dtype=a.dtype, revision=a.revision,
-                           token=a.token, min_layers=a.min_layers, statistics=not a.no_statistics)  # fmt: skip
+                           token=a.token, min_layers=a.min_layers, statistics=not a.no_statistics,
+                           vocab=a.vocab)  # fmt: skip
         if a.json:
             print(json.dumps(p.to_dict(), indent=2, default=str))
             return 0

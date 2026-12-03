@@ -45,6 +45,7 @@ transformers 5.25, torch 2.15).
 doubler plan  stabilityai/stable-diffusion-xl-base-1.0           # what would change, and why
 doubler make  stabilityai/stable-diffusion-xl-base-1.0 -o sdxl-double --budget 50MB
 doubler make  ./my-local-model -o my-double --dtype auto --min-layers 2
+doubler make  Qwen/Qwen-Image -o qwen-image-double --vocab 8192   # real tokenizer, 8192 rows
 doubler report sdxl-double                                       # re-check a double
 doubler gguf  flux-double transformer -o flux-double.gguf        # GGUF of one component
 ```
@@ -105,6 +106,10 @@ How each level is built and measured: [docs/method.md](docs/method.md).
   that holds in the original.
 - **Files.** Tokenizers, chat templates, processors, scheduler configs, generation configs,
   model and modular indices: byte-identical copies. Weights in the original dtype.
+- **Vocabulary map (optional, `--vocab N`).** Keeps the real tokenizer's specials, alphabet,
+  the pipeline's own prompt templates and chat template, and the N most frequent pieces,
+  renumbered; token ids in configs follow. Templates tokenize exactly as before, other text
+  round-trips in shorter pieces, and LLM-encoded pipelines get room for real head sizes.
 
 Not kept at L0: anything learned, and activation scales (an L0 double's blocks can be 40×
 off the original's; L1 fixes that). Images are noise, language models stop at once or never.
@@ -120,7 +125,7 @@ Offline fixtures (configs-only snapshots, `tests/fixtures`) and, in CI, the live
 | SD 3.5 medium | `StableDiffusion3Pipeline` | 36 MB, runs |
 | FLUX.1 [dev] | `FluxPipeline` | 28 MB, runs (bf16) |
 | FLUX.2 [klein] 4B | `Flux2KleinPipeline` | 35 MB, runs; encoder keeps 27 layers |
-| FLUX.3 [klein] | modular (`Flux3DistilledAutoBlocks`) | 40 MB; components load; encoder keeps 32 layers |
+| FLUX.3 [klein] | modular (`Flux3DistilledAutoBlocks`) | 40 MB, runs from the folder (no Hub); encoder keeps 32 layers |
 | Qwen-Image | `QwenImagePipeline` | 42 MB, runs |
 | Qwen3 | `Qwen3ForCausalLM` | 40 MB, generates |
 | CLIP ViT-L/14, SigLIP so400m, DINOv2 | `CLIPModel`, `SiglipModel`, `Dinov2Model` | 24–29 MB, forward |

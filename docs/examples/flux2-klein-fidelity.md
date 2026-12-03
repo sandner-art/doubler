@@ -1,6 +1,6 @@
 # Fidelity report: double of `black-forest-labs/FLUX.2-klein-4B (offline fixture)` (L0)
 
-doubler 0.2.0.dev0 · revision `local` · 18 pass · 0 fail · 0 warn · 3 not measured at this level
+doubler 0.2.0.dev1 · revision `local` · 18 pass · 0 fail · 0 warn · 3 not measured at this level
 
 ## Interface
 

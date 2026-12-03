@@ -48,7 +48,8 @@ def build(snap: Snapshot, plan: Plan, out: Path, seed: int = 0) -> Path:
         dst = out / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(snap.path(rel), dst)
-    _write_meta(snap, plan, out)
+    rewritten = _apply_vocab(snap, plan, out)
+    _write_meta(snap, plan, out, rewritten)
     _write_card(snap, plan, out)
     return out
 
@@ -63,7 +64,36 @@ def _copy_statistics(snap: Snapshot, folder: str, model, names: list[str]) -> No
             bufs[n].copy_(t.to(bufs[n].dtype))
 
 
-def _write_meta(snap: Snapshot, plan: Plan, out: Path) -> None:
+def _apply_vocab(snap: Snapshot, plan: Plan, out: Path) -> dict[str, str]:
+    """Rewrite tokenizers (and generation configs) under the plan's vocabulary maps; the
+    originals are kept in _doubler/original. Returns rewritten file -> original sha256."""
+    from .vocab import remap_config, write_tokenizer
+
+    rewritten: dict[str, str] = {}
+    for enc, m in plan.wiring.vocab.items():
+        src = snap.root / m.folder if m.folder else snap.root
+        dst = out / m.folder if m.folder else out
+        keep = out / META_DIR / "original" / m.folder
+        keep.mkdir(parents=True, exist_ok=True)
+        for f in src.iterdir():
+            if f.is_file() and ("token" in f.name or f.name in ("vocab.json", "merges.txt", "special_tokens_map.json")
+                                or f.name.endswith((".model", ".tiktoken", ".jinja"))):  # fmt: skip
+                shutil.copy2(f, keep / f.name)
+        for name in write_tokenizer(src, dst, m):
+            base = name.removesuffix(" (removed)")
+            rel = f"{m.folder}/{base}" if m.folder else base
+            rewritten[rel] = sha256(src / base) if (src / base).is_file() else ""
+        sub = plan.layout.models[enc].subfolder
+        gen = out / sub / "generation_config.json" if sub else out / "generation_config.json"
+        if gen.is_file() and snap.path(gen.relative_to(out).as_posix()).is_file():
+            cfg = remap_config(json.loads(gen.read_text(encoding="utf-8")), m)
+            gen.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+            rel = gen.relative_to(out).as_posix()
+            rewritten[rel] = sha256(snap.path(rel))
+    return rewritten
+
+
+def _write_meta(snap: Snapshot, plan: Plan, out: Path, rewritten: dict | None = None) -> None:
     meta = out / META_DIR
     (meta / "original").mkdir(parents=True, exist_ok=True)
     for _name, comp in plan.layout.components.items():
@@ -74,10 +104,13 @@ def _write_meta(snap: Snapshot, plan: Plan, out: Path) -> None:
     for rel in ("README.md", plan.layout.index_file):
         if rel and snap.path(rel).is_file():
             shutil.copy2(snap.path(rel), meta / "original" / rel)
+    rewritten = rewritten or {}
     copied = {rel: sha256(snap.path(rel)) for rel in snap.copyable_files()
-              if (out / rel).is_file() and rel != "README.md" and not _is_model_config(plan, rel)}  # fmt: skip
+              if (out / rel).is_file() and rel != "README.md" and not _is_model_config(plan, rel)
+              and rel not in rewritten}  # fmt: skip
     doc = {"doubler": __version__, "snapshot": snap.describe(), "plan": plan.to_dict(),
-           "copied_files": copied, "licence": licence_of(snap), "taken": taken(plan, snap)}  # fmt: skip
+           "copied_files": copied, "rewritten_files": rewritten, "licence": licence_of(snap),
+           "taken": taken(plan, snap)}  # fmt: skip
     (meta / "plan.json").write_text(json.dumps(doc, indent=2, default=str) + "\n", encoding="utf-8")
 
 
@@ -113,6 +146,10 @@ LEVEL_NAMES = {"L0": "shape", "L1": "statistics", "L2": "behaviour"}
 
 def taken(plan: Plan, snap: Snapshot) -> list[str]:
     items = ["configuration files", "tokenizer, processor and scheduler files (verbatim)"]
+    if plan.wiring.vocab:
+        items[1] = ("processor and scheduler files (verbatim); tokenizers with a vocabulary map ("
+                    + ", ".join(f"{m.encoder or 'model'}: {m.size} of {m.old_size} tokens" for m in plan.wiring.vocab.values())
+                    + ")")  # fmt: skip
     if plan.level == "L1":
         items.append(
             "activation statistics of the original (per-block RMS, output scales, latent "

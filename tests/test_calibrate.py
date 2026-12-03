@@ -16,7 +16,7 @@ from doubler.calibrate import Spec, collect, compare, load
 SPEC = Spec(
     prompts=("a lighthouse on a rocky coast", "a bowl of ramen"), size=128, steps=2, images=2
 )
-FAMILIES = ["qwen3-0.6b", "clip-vit-l", "flux1-dev", "sd15", "flux2-klein"]
+FAMILIES = ["qwen3-0.6b", "clip-vit-l", "flux1-dev", "sd15", "flux2-klein", "flux3-klein"]
 
 
 @pytest.fixture(scope="session")

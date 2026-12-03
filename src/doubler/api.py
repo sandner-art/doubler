@@ -42,20 +42,21 @@ def quiet() -> None:
 def plan_double(source: str | Path, level: str = "L0", budget: str | int = "50MB", *,
                 dtype: str | None = None, revision: str | None = None,
                 token: str | bool | None = None, min_layers: int = 2,
-                statistics: bool = True) -> tuple[Snapshot, Plan]:  # fmt: skip
+                statistics: bool = True, vocab: int | None = None) -> tuple[Snapshot, Plan]:  # fmt: skip
     """Read the original's configs (never its weights) and plan a double, without building it."""
     if level not in LEVELS:
         raise ValueError(f"level must be one of {LEVELS}")
     quiet()
     snap = Snapshot.load(source, revision=revision, token=token)
     layout = detect(snap)
-    return snap, plan(snap, layout, parse_size(budget), level, dtype, min_layers, statistics)
+    return snap, plan(snap, layout, parse_size(budget), level, dtype, min_layers, statistics, vocab)
 
 
 def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          out: str | Path | None = None, *, stats=None, seed: int = 0, dtype: str | None = None,
          revision: str | None = None, token: str | bool | None = None, min_layers: int = 2,
-         statistics: bool = True, report: bool = True, run: bool = True) -> Double:  # fmt: skip
+         statistics: bool = True, vocab: int | None = None, report: bool = True,
+         run: bool = True) -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
     level:      'L0' (shape: configs, tokenizers, schedulers, layouts) or 'L1' (L0 calibrated
@@ -67,12 +68,14 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     min_layers: depth of every stack, raised where a pipeline reads deeper layers.
     statistics: copy batch-norm running statistics of latent spaces (a few hundred numbers,
                 read by byte range, recorded in the report).
+    vocab:      keep about this many tokens of each tokenizer whose vocabulary is larger
+                (vocabulary map, see vocab.py); None keeps tokenizers verbatim.
     report:     write fidelity.json / fidelity.md; `run` also runs the double once.
     """
     if level == "L1" and stats is None:
         raise ValueError("L1 needs the original's statistics: stats='<file from doubler stats>'")
     snap, p = plan_double(source, level, budget, dtype=dtype, revision=revision, token=token,
-                          min_layers=min_layers, statistics=statistics)  # fmt: skip
+                          min_layers=min_layers, statistics=statistics, vocab=vocab)  # fmt: skip
     from .build import build
 
     out = Path(out) if out else Path(_default_name(source, level))

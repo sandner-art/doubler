@@ -88,3 +88,18 @@ def test_fixture_matches_hub(name):
             if live.get(k) != v and not (isinstance(v, list) and live.get(k) == list(v)):
                 drift.append(f"{rel}: {k} fixture={v!r} hub={live.get(k)!r}")
     assert not drift, "\n".join(drift)
+
+
+@pytest.mark.parametrize(
+    "repo",
+    ["Qwen/Qwen3-0.6B", "black-forest-labs/FLUX.2-klein-4B", "Qwen/Qwen-Image",
+     "stable-diffusion-v1-5/stable-diffusion-v1-5"],
+)  # fmt: skip
+def test_vocabulary_map_on_real_tokenizers(repo, tmp_path):
+    from doubler import make
+
+    d = make(repo, budget="50MB", out=tmp_path / "double", vocab=8192, token=_token())
+    fails = [c for c in d.report["checks"] if c["status"] == "fail"]
+    assert not fails, fails
+    maps = [c for c in d.report["checks"] if c["id"] == "tokenizer.map"]
+    assert maps and all("tokenize identically" in c["detail"] for c in maps), maps

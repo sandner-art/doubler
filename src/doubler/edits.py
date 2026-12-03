@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 # kinds of change, from least to most invasive
-KINDS = ("width", "heads", "depth", "wired", "remapped", "head_dim", "statistics")
+KINDS = ("width", "heads", "depth", "wired", "remapped", "head_dim", "statistics", "vocab")
 
 
 @dataclass

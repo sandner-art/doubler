@@ -77,6 +77,12 @@ class Target:
                     m = cls.from_pretrained(self.source, dtype=self.dtype, **sub, **kw)
                 self.modules[n] = m.to(device).eval()
             self.tokenizer = self._tokenizer()
+            if kind == "modular-pipeline":
+                from ..modular import load as load_modular
+
+                self.pipe = load_modular(
+                    self.snap.root, self.layout, self.dtype, device, self.modules
+                )
 
     def _dtype(self) -> str:
         best = None
@@ -105,8 +111,6 @@ class Target:
         for n, m in self.modules.items():
             if is_vae(m) or n in SKIP:
                 continue
-            if self.layout.kind == "modular-pipeline" and n != "text_encoder":
-                continue  # modular denoisers need their own loader to run
             out[n] = m
         return out
 

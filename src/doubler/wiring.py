@@ -42,6 +42,7 @@ class Tap:
 class Wiring:
     taps: dict[str, Tap] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    vocab: dict = field(default_factory=dict)  # encoder -> VocabMap (vocab.py)
 
 
 def is_denoiser(name: str, class_name: str) -> bool:
