@@ -37,7 +37,7 @@
   },
   "clip-vit-l": {
     "repo": "openai/clip-vit-large-patch14",
-    "notes": "config transcribed (main fields)"
+    "notes": "config transcribed (main fields and the legacy *_config_dict twins)"
   },
   "siglip-so400m": {
     "repo": "google/siglip-so400m-patch14-384",

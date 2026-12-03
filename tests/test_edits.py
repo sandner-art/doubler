@@ -57,3 +57,40 @@ def test_remap_taps_distinct_and_leaves_untapped_layers():
     assert len(set(idx)) == 4 and n == 5 and 0 not in idx
     idx, n = remap_taps([5, 11, 17], 24, 2)
     assert len(set(idx)) == 3 and n > 3
+
+
+def test_legacy_config_dict_twin_is_edited_too():
+    """openai CLIP and SD1.5's safety checker carry `text_config_dict` / `vision_config_dict`,
+    which transformers lets override `text_config` / `vision_config`: both must be edited, or
+    the double loads at full size."""
+    from transformers import CLIPConfig
+
+    from doubler.edits import Edit
+
+    cfg = {
+        "model_type": "clip",
+        "text_config": {"hidden_size": 768, "num_attention_heads": 12, "num_hidden_layers": 12},
+        "text_config_dict": {
+            "hidden_size": 768,
+            "num_attention_heads": 12,
+            "num_hidden_layers": 12,
+        },
+        "vision_config": {"hidden_size": 1024, "num_attention_heads": 16, "num_hidden_layers": 24},
+        "vision_config_dict": {
+            "hidden_size": 1024,
+            "num_attention_heads": 16,
+            "num_hidden_layers": 24,
+        },
+    }
+    e = Edit.of(".", cfg)
+    e.sub("text_config").set("hidden_size", 384, "width", "narrower")
+    e.sub("vision_config").set("num_hidden_layers", 2, "depth", "fewer")
+    assert e.cfg["text_config_dict"]["hidden_size"] == 384
+    assert e.cfg["vision_config_dict"]["num_hidden_layers"] == 2
+    assert {c.field for c in e.changes} == {
+        "text_config.hidden_size", "text_config_dict.hidden_size",
+        "vision_config.num_hidden_layers", "vision_config_dict.num_hidden_layers",
+    }  # fmt: skip
+    loaded = CLIPConfig.from_dict(e.cfg)
+    assert loaded.text_config.hidden_size == 384 and loaded.vision_config.num_hidden_layers == 2
+    assert cfg["text_config_dict"]["hidden_size"] == 768  # the original is untouched

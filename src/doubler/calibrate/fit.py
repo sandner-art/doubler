@@ -39,7 +39,7 @@ from .probe import (
     stream_outputs,
     writers,
 )
-from .stats import Target, parts, target_at
+from .stats import Target, parts, target_at, vae_target
 
 log_ = logging.getLogger("doubler")
 
@@ -262,7 +262,7 @@ def calibrate(
                 )
     for name, vae in tgt.vaes().items():
         key = name or "."
-        if "vae" in (teachers.get(key) or {}):
+        if vae_target(teachers.get(key) or {}) is not None:
             sub = []
             t1 = time.time()
             fit_vae(vae, spec, teachers[key]["vae"], sub)

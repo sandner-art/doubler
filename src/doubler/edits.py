@@ -43,6 +43,9 @@ class Edit:
     cfg: dict
     changes: list[Change] = field(default_factory=list)
     prefix: str = ""
+    # a legacy twin written alongside, e.g. CLIP's `text_config_dict`: transformers builds the
+    # sub-config from it (defaults filled in) and lets it override `text_config`
+    mirror: dict | None = None
 
     @classmethod
     def of(cls, component: str, cfg: dict) -> Edit:
@@ -67,12 +70,27 @@ class Edit:
         self.changes.append(
             Change(self.component, self.prefix + key, old, value, kind, reason, terms)
         )
+        if self.mirror is not None and not _same(self.mirror.get(key), value):
+            twin = self.mirror.get(key)
+            self.mirror[key] = copy.deepcopy(value)
+            self.changes.append(
+                Change(
+                    self.component,
+                    f"{self.prefix[:-1]}_dict.{key}",
+                    twin,
+                    value,
+                    kind,
+                    f"legacy twin of {self.prefix}{key}, which it would override",
+                )  # fmt: skip
+            )
 
     def sub(self, key: str) -> Edit | None:
         """An Edit of a nested dict (e.g. text_config) sharing this edit's change log."""
         if not isinstance(self.cfg.get(key), dict):
             return None
-        return Edit(self.component, self.cfg[key], self.changes, f"{self.prefix}{key}.")
+        twin = self.cfg.get(f"{key}_dict")
+        return Edit(self.component, self.cfg[key], self.changes, f"{self.prefix}{key}.",
+                    twin if isinstance(twin, dict) else None)  # fmt: skip
 
 
 def _same(a: Any, b: Any) -> bool:

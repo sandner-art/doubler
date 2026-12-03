@@ -82,17 +82,23 @@ def embedders(model, stack_name: str, stacks: dict) -> dict[str, list[torch.nn.M
     """Modules producing a stack's input: under the stack's parent, outside every stack."""
     if is_unet(model):
         return {"x": [model.conv_in]}
-    parent = stack_name.rsplit(".", 1)[0] if "." in stack_name else ""
     inside = tuple(f"{s}." for s in stacks)
-    out: dict[str, list] = {"x": [], "c": []}
-    for n, m in model.named_modules():
-        if not n or n.startswith(inside) or (parent and not n.startswith(parent + ".")):
-            continue
-        rel = n[len(parent) + 1 :] if parent else n
-        if EMBEDDER.search(rel) and getattr(m, "weight", None) is not None:
-            # a context embedder writes the text stream; positional tables follow their stream
-            out["c" if CONTEXT.search(rel) else "x"].append(m)
-    return {k: v for k, v in out.items() if v}
+    scope = stack_name
+    while scope:
+        # the stack's parent first, then up one level at a time: DINOv2's and CLIP's embeddings
+        # sit beside the `encoder` holding the stack; a dual tower stops at its own tower
+        scope = scope.rsplit(".", 1)[0] if "." in scope else ""
+        out: dict[str, list] = {"x": [], "c": []}
+        for n, m in model.named_modules():
+            if not n or n.startswith(inside) or (scope and not n.startswith(scope + ".")):
+                continue
+            rel = n[len(scope) + 1 :] if scope else n
+            if EMBEDDER.search(rel) and getattr(m, "weight", None) is not None:
+                # a context embedder writes the text stream; positional tables follow their stream
+                out["c" if CONTEXT.search(rel) else "x"].append(m)
+        if any(out.values()):
+            return {k: v for k, v in out.items() if v}
+    return {}
 
 
 def final_module(model, stacks: dict) -> torch.nn.Module | None:

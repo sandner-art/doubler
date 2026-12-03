@@ -116,3 +116,42 @@ def test_double_of_a_double_keeps_the_original_wiring(original):
     assert any(
         "recorded by the source double" in c.reason for c in p.components["transformer"].changes
     )
+
+
+def test_embedders_beside_the_encoder():
+    """DINOv2 and CLIP keep their embeddings beside the `encoder` that holds the stack; a dual
+    tower's search stops at its own tower."""
+    import transformers as T
+
+    from doubler.calibrate.probe import embedders, find_stacks
+
+    m = T.Dinov2Model(T.Dinov2Config(hidden_size=32, num_hidden_layers=2, num_attention_heads=2,
+                                     image_size=28, patch_size=14))  # fmt: skip
+    stacks = find_stacks(m)
+    found = embedders(m, "encoder.layer", stacks)
+    assert found["x"] == [m.embeddings.patch_embeddings.projection]
+    c = T.CLIPModel(T.CLIPConfig(
+        text_config={"hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 2, "num_hidden_layers": 2},
+        vision_config={"hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 2, "num_hidden_layers": 2,
+                       "image_size": 28, "patch_size": 14}))  # fmt: skip
+    stacks = find_stacks(c)
+    vis = embedders(c, "vision_model.encoder.layers", stacks)["x"]
+    txt = embedders(c, "text_model.encoder.layers", stacks)["x"]
+    assert c.vision_model.embeddings.patch_embedding in vis
+    assert all(m in [*c.text_model.modules()] for m in txt) and txt
+
+
+def test_nonfinite_vae_statistics_are_no_target():
+    """SDXL's VAE overflows in fp16: all-NaN latent statistics (stats files from before the
+    check included) are marked and neither calibrated to nor compared against."""
+    from doubler.calibrate.stats import compare, mark_nonfinite, vae_target
+
+    nan = float("nan")
+    comps = {"vae": {"class": "AutoencoderKL", "vae": {"latent_mean": [nan] * 4,
+             "latent_std": [nan] * 4, "decode_rms": nan, "latent_channels": 4}}}  # fmt: skip
+    mark_nonfinite(comps)
+    assert comps["vae"]["nonfinite"] == ["vae.latent_mean", "vae.latent_std", "vae.decode_rms"]
+    assert vae_target(comps["vae"]) is None
+    student = {"components": {"vae": {"vae": {"latent_mean": [0.0] * 4, "latent_std": [1.0] * 4,
+                                              "decode_rms": 0.5, "latent_channels": 4}}}}  # fmt: skip
+    assert "latent_std_log2" not in compare({"components": comps}, student).get("vae", {})

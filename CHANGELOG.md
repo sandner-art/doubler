@@ -2,6 +2,18 @@
 
 ## 0.2.0.dev1 (2026-12-03)
 
+- Fix: **CLIP and SD1.5 doubles stayed at full size** (1.6 and 1.2 GB on Kaggle). The real
+  configs of `openai/clip-vit-large-patch14` and SD1.5's safety checker carry legacy
+  `text_config_dict` / `vision_config_dict` twins, which transformers lets override
+  `text_config` / `vision_config`: every edit was ignored. Edits now go to both (logged as
+  changes), and the report checks that the config the class loads has the planned values
+  (`config.effective`). Fixtures carry the twins.
+- Fix: L1 found no embedders when they sit beside the `encoder` holding the stack (DINOv2, CLIP
+  towers), so the stack's input could not be brought down to the original's and blocks stayed
+  3x too large (the DINOv2 fail). The search goes up from the stack's parent until it finds them.
+- Fix: SDXL's VAE overflows in fp16 (all-NaN latent statistics), which made SDXL's L1 report
+  fail. VAE statistics are collected in float32 (except under sequential offload); inf/nan in
+  them is marked, also in existing stats files, and they are then no target or comparison.
 - **Doubles calibrate and are measured on the GPU** (`make(device=...)`, `doubler make|report
   --device`; default CUDA when present). Before, L1 calibration and the report's measurements
   ran on the CPU, which made a CLIP-L double take over 20 minutes on Kaggle.
@@ -9,7 +21,9 @@
   building, each L1 calibration round with its time, and the report's summary.
 - Kaggle notebook: statistics for all models first, then doubles in a separate cell
   (`MAKE_DOUBLES = False` skips it); progress shown; checks that warn or fail are printed and
-  listed in `summary.md`; scratch space under `/kaggle/temp` when it exists.
+  listed in `summary.md`; scratch space under `/kaggle/temp` when it exists; statistics with
+  inf/nan from an earlier run are collected again; the zip leaves out weights unless
+  `ZIP_WEIGHTS = True`.
 - **Vocabulary maps** (`--vocab N`, `doubler.vocab`): the real tokenizer with about N tokens,
   closed under BPE merges, keeping specials, the alphabet, the pipeline's prompt templates
   (read from its source), the chat template and the calibration prompts; ids renumbered in

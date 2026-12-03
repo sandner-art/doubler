@@ -136,9 +136,38 @@ class Report:
                 elif not orig_dt:
                     note += f" (dtype from {cp['dtype_source']})"
                 self.add("interface", "load", status, note, name)
+                self.check_effective_config(name, m.config, cp["changes"])
             except Exception as ex:  # noqa: BLE001
                 self.add("interface", "load", FAIL, f"{type(ex).__name__}: {ex}", name)
         return loaded
+
+    def check_effective_config(self, name: str, config, changes: list[dict]) -> None:
+        """The config the class actually builds from has the planned values. A legacy field
+        that overrides the edited one (CLIP's `text_config_dict`) would leave the double at
+        full size with every edit ignored."""
+        from .edits import _same
+
+        missing = object()
+        wrong, seen = [], 0
+        for ch in changes:
+            obj = config
+            for part in ch["field"].split("."):
+                obj = (
+                    obj.get(part, missing) if isinstance(obj, dict) else getattr(obj, part, missing)
+                )
+                if obj is missing:
+                    break
+            if obj is missing:
+                continue
+            seen += 1
+            if not _same(obj, ch["double"]):
+                wrong.append(f"{ch['field']} = {obj!r}, planned {ch['double']!r}")
+        if not seen:
+            return
+        self.add("interface", "config.effective", FAIL if wrong else PASS,
+                 (f"the loaded config differs from the plan: {'; '.join(wrong[:4])}"
+                  + (f" (+{len(wrong) - 4} more)" if len(wrong) > 4 else "") if wrong else
+                  f"the loaded config has the {seen} planned values"), name)  # fmt: skip
 
     def check_tokenizers(self, loaded: dict) -> None:
         from transformers import AutoTokenizer

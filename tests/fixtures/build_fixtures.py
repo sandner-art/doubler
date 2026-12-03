@@ -107,7 +107,7 @@ SOURCES = {
                          "undistilled (Flux3AutoBlocks, flow_map false)"),
     "qwen-image": ("Qwen/Qwen-Image", "configs transcribed; scheduler approximate"),
     "qwen3-0.6b": ("Qwen/Qwen3-0.6B", "config transcribed"),
-    "clip-vit-l": ("openai/clip-vit-large-patch14", "config transcribed (main fields)"),
+    "clip-vit-l": ("openai/clip-vit-large-patch14", "config transcribed (main fields and the legacy *_config_dict twins)"),
     "siglip-so400m": ("google/siglip-so400m-patch14-384", "config transcribed (main fields)"),
     "dinov2-base": ("facebook/dinov2-base", "config transcribed"),
 }  # fmt: skip
@@ -245,6 +245,10 @@ def sd15(root: Path) -> None:
         "vision_config": {"hidden_size": 1024, "intermediate_size": 4096, "num_attention_heads": 16,
                           "num_hidden_layers": 24, "patch_size": 14, "image_size": 224,
                           "model_type": "clip_vision_model", "hidden_act": "quick_gelu"},
+        "text_config_dict": {"hidden_size": 768, "intermediate_size": 3072, "num_attention_heads": 12,
+                             "num_hidden_layers": 12},
+        "vision_config_dict": {"hidden_size": 1024, "intermediate_size": 4096, "num_attention_heads": 16,
+                               "num_hidden_layers": 24, "patch_size": 14},
         "torch_dtype": "float32"})  # fmt: skip
     w(root / "scheduler/scheduler_config.json", {
         "_class_name": "PNDMScheduler", "_diffusers_version": "0.6.0", "beta_end": 0.012,
@@ -530,7 +534,12 @@ def clip_vit_l(root: Path) -> None:
         "vision_config": {"hidden_size": 1024, "intermediate_size": 4096, "num_attention_heads": 16,
                           "num_hidden_layers": 24, "patch_size": 14, "image_size": 224, "projection_dim": 768,
                           "model_type": "clip_vision_model", "hidden_act": "quick_gelu",
-                          "layer_norm_eps": 1e-05}})  # fmt: skip
+                          "layer_norm_eps": 1e-05},
+        # legacy twins, as in the real file: transformers lets them override the configs above
+        "text_config_dict": {"hidden_size": 768, "intermediate_size": 3072, "num_attention_heads": 12,
+                             "num_hidden_layers": 12, "projection_dim": 768},
+        "vision_config_dict": {"hidden_size": 1024, "intermediate_size": 4096, "num_attention_heads": 16,
+                               "num_hidden_layers": 24, "patch_size": 14, "projection_dim": 768}})  # fmt: skip
     w(root / "preprocessor_config.json", {
         "crop_size": 224, "do_center_crop": True, "do_normalize": True, "do_resize": True,
         "feature_extractor_type": "CLIPFeatureExtractor",

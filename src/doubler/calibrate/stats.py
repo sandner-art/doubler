@@ -47,6 +47,7 @@ class Target:
         self.snap = Snapshot.load(source, revision=revision, token=token)
         self.layout = detect(self.snap)
         self.device = device
+        self.offload = offload
         self.dtype = getattr(
             torch, torch_dtype_name(dtype) if dtype and dtype != "auto" else self._dtype()
         )
@@ -189,17 +190,20 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
             "stacks": recs[n].profile(),
             "output": outs[n].result(),
         }
-    for entry in comps.values():
-        bad = sorted({f"{sn}.{i}" for sn, st in (entry.get("stacks") or {}).items()
-                      for i, b in enumerate(st["blocks"]) for v in b.values()
-                      if not (math.isfinite(v["rms"]) and math.isfinite(v["max"]))})  # fmt: skip
-        if bad:  # fp16 overflow in the original's run: these blocks are no calibration targets
-            entry["nonfinite"] = bad
     for n, vae in t.vaes().items():
-        comps[n or "."] = {
-            "class": type(vae).__name__,
-            "vae": vae_stats(vae, spec, t.device, next(vae.parameters()).dtype),
-        }
+        # VAEs run in float32, as diffusers does for those with force_upcast (SDXL's overflows
+        # in fp16: all-NaN latents); not under sequential offload, whose hooks hold the weights
+        dt0 = next(vae.parameters()).dtype
+        up = dt0 != torch.float32 and t.offload != "sequential"
+        if up:
+            vae.to(torch.float32)
+        try:
+            vs = vae_stats(vae, spec, t.device, torch.float32 if up else dt0)
+        finally:
+            if up:
+                vae.to(dt0)
+        comps[n or "."] = {"class": type(vae).__name__, "vae": vs}
+    mark_nonfinite(comps)
     from ..build import licence_of
 
     return {
@@ -210,6 +214,32 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
         "variant": variant,
         "components": comps,
     }  # fmt: skip
+
+
+def _finite(v) -> bool:
+    if isinstance(v, list | tuple):
+        return all(_finite(x) for x in v)
+    return v is None or (isinstance(v, int | float) and math.isfinite(v))
+
+
+def mark_nonfinite(comps: dict) -> None:
+    """List, per component, the blocks and VAE statistics with inf/nan (an fp16 run that
+    overflowed): they are no calibration targets, and the report warns."""
+    for entry in comps.values():
+        bad = sorted({f"{sn}.{i}" for sn, st in (entry.get("stacks") or {}).items()
+                      for i, b in enumerate(st["blocks"]) for v in b.values()
+                      if not (math.isfinite(v["rms"]) and math.isfinite(v["max"]))})  # fmt: skip
+        bad += [f"vae.{k}" for k, v in (entry.get("vae") or {}).items() if not _finite(v)]
+        if bad:
+            entry["nonfinite"] = bad
+
+
+def vae_target(entry: dict) -> dict | None:
+    """The VAE statistics of a component, if they are usable targets."""
+    v = entry.get("vae")
+    if v is None or any(b.startswith("vae.") for b in entry.get("nonfinite", [])):
+        return None
+    return v
 
 
 def save(stats: dict, path) -> Path:
@@ -225,6 +255,7 @@ def load(path_or_dict) -> dict:
     d = json.loads(Path(path_or_dict).read_text(encoding="utf-8"))
     if d.get("kind") != "doubler-stats":
         raise ValueError(f"{path_or_dict} is not a doubler stats file")
+    mark_nonfinite(d["components"])  # files from before VAE statistics were checked
     return d
 
 
@@ -257,7 +288,7 @@ def compare(teacher: dict, student: dict) -> dict:
         if S is None:
             continue
         res: dict = {}
-        if "vae" in T and "vae" in S:
+        if vae_target(T) is not None and "vae" in S:
             tm, ts = T["vae"]["latent_mean"], T["vae"]["latent_std"]
             sm, ss = S["vae"]["latent_mean"], S["vae"]["latent_std"]
             res["latent_mean_err"] = max(
