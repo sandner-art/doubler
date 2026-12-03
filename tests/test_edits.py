@@ -94,3 +94,33 @@ def test_legacy_config_dict_twin_is_edited_too():
     loaded = CLIPConfig.from_dict(e.cfg)
     assert loaded.text_config.hidden_size == 384 and loaded.vision_config.num_hidden_layers == 2
     assert cfg["text_config_dict"]["hidden_size"] == 768  # the original is untouched
+
+
+def test_effective_config_check():
+    """Planned values must survive loading; keys a loader adds to a dict field do not count
+    (transformers 5 puts rope_theta into Qwen2.5-VL's rope_scaling), a value it overrides does."""
+    from types import SimpleNamespace
+
+    from doubler.report import Report
+
+    got = []
+    fake = SimpleNamespace(add=lambda *a: got.append(a))
+    loaded = SimpleNamespace(
+        rope_scaling={"mrope_section": [1, 1, 2], "rope_type": "default", "rope_theta": 1e6},
+        rope_wrong={"mrope_section": [16, 24, 24], "rope_type": "default"},
+        text_config=SimpleNamespace(hidden_size=768),
+    )
+    changes = [
+        {
+            "field": "rope_scaling",
+            "double": {"mrope_section": [1, 1, 2], "rope_type": "default", "type": "default"},
+        },
+        {"field": "rope_wrong", "double": {"mrope_section": [1, 1, 2], "type": "default"}},
+        {"field": "text_config.hidden_size", "double": 256},
+        {"field": "not_an_attribute", "double": 3},
+    ]
+    Report.check_effective_config(fake, ".", loaded, changes[:1])
+    assert got[-1][2] == "pass", got[-1]
+    Report.check_effective_config(fake, ".", loaded, changes)
+    assert got[-1][2] == "fail" and "text_config.hidden_size = 768" in got[-1][3], got[-1]
+    assert "rope_wrong" in got[-1][3] and "rope_scaling" not in got[-1][3]

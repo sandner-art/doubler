@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0.dev2 (2026-12-04)
+
+- Fix: `config.effective` failed Qwen-Image's text encoder on the Hub: transformers 5 adds
+  `rope_theta` to `rope_scaling` on load (and may drop the legacy `type`). Dict fields are
+  compared on the keys both sides have.
+- Version 0.2.0.dev2, so an installed doubler shows which code it is (0005 and 0006 kept dev1).
+- docs/gradient-compat.md: the 2026-12-04 GRADIENT run (26 failures, same groups; GRADIENT's
+  new step-counting tests are group 1, the GGUF group passes).
+
 ## 0.2.0.dev1 (2026-12-03)
 
 - Fix: **CLIP and SD1.5 doubles stayed at full size** (1.6 and 1.2 GB on Kaggle). The real

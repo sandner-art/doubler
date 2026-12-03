@@ -10,8 +10,11 @@ they hang in the sandbox regardless of the model.
 |---|---|---|---|
 | GRADIENT's tiny models | all | 0 | 5 (torchao, checkout) |
 | L0 doubles | 333 | 24 | 5 |
+| L0 doubles, CI 2026-12-04 (GRADIENT with its new `test_step_counting.py`) | | 26 | 5 |
 
-The 24 failures are the useful part. None is a crash in a double; they fall into four groups.
+The failures are the useful part. None is a crash in a double; they fall into four groups. In
+the 2026-12-04 run the GGUF group (3) passes, and group 1 has grown by GRADIENT's new
+step-counting tests, which fail for the same reason as the rest of it.
 
 ## 1. Real-model behaviour the tiny models hid (7 tests)
 
@@ -25,6 +28,15 @@ callbacks, applied guidance steps or preview frames per step see 5 for 4 steps:
   `::test_without_cfg_the_whole_batch_is_conditional[1.0]`
 - `test_lab_maps.py::test_guidance_map` (7 entries for 6 steps)
 - `test_refocus.py::test_spatial_guidance_equals_the_scale_it_asks_for` (applied 7, expected 6)
+- `test_step_counting.py::test_text_to_image_counts_every_call[Default-4]`, `[PNDMScheduler-13]`,
+  `::test_image_to_image_counts_the_tail_it_runs[Default-0.5-2]`, `[PNDMScheduler-0.5-11]`,
+  `[Default-0.8-3]` (2026-12-04): the expected counts are constants for the tiny model's Euler
+  ("Default") and for a PNDM config without `skip_prk_steps` (3 x 4 + 1 = 13); SD 1.5's own PNDM
+  skips the Runge-Kutta warm-up, so both give steps + 1 = 5 here (3 of 2, 4 of 3 for img2img).
+  Counting `len(scheduler.timesteps)` after `set_timesteps` would hold for both models.
+- `test_prompt_syntax.py::test_prompt_editing_switches_mid_render` (`[cat:dog:0.25]` switches
+  at step 2, expected 1) and `test_styles.py::test_render_with_styles` (`style_start=0.5` at
+  step 3, expected 2): the switch step is a fraction of 5 timesteps, not of 4 steps.
 
 This is what a user loading the real SD 1.5 with its default scheduler gets; step counting in
 GRADIENT (progress, previews, per-step maps) should not assume one model call per step.

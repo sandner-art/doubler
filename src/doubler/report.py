@@ -160,7 +160,13 @@ class Report:
             if obj is missing:
                 continue
             seen += 1
-            if not _same(obj, ch["double"]):
+            want = ch["double"]
+            if isinstance(obj, dict) and isinstance(want, dict):
+                # loading normalizes dict fields: transformers 5 adds rope_theta to rope_scaling
+                # and may drop the legacy `type`; the keys both sides have must agree
+                both = [k for k in want if k in obj]
+                obj, want = {k: obj[k] for k in both}, {k: want[k] for k in both}
+            if not _same(obj, want):
                 wrong.append(f"{ch['field']} = {obj!r}, planned {ch['double']!r}")
         if not seen:
             return
