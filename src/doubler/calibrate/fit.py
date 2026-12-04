@@ -178,12 +178,13 @@ def fit_module(module, calls, teacher: dict, log: list) -> None:
 
 def fit_vae(vae, spec: Spec, teacher: dict, log: list) -> None:
     """Per-channel affine on the layer producing the latent moments, then the decoder scale."""
-    tm = torch.tensor(teacher["latent_mean"])
-    ts = torch.tensor(teacher["latent_std"])
     conv = getattr(vae, "quant_conv", None)
     if conv is None or getattr(conv, "weight", None) is None:
         conv = vae.encoder.conv_out
     p0 = next(vae.parameters())
+    # the original's statistics go where the double runs (the GPU, while calibrating there)
+    tm = torch.tensor(teacher["latent_mean"], device=p0.device)
+    ts = torch.tensor(teacher["latent_std"], device=p0.device)
     x = images(spec.images, spec.size).to(p0.device, p0.dtype)
     if _is_video_vae_safe(vae):
         x = x.unsqueeze(2)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0.dev3 (2026-12-04)
+
+- Fix: L1 on the GPU stopped at the VAE fit (`Expected all tensors to be on the same device`):
+  the original's latent statistics stayed on the CPU. SD1.5, SDXL and FLUX.2 L1 doubles failed
+  on Kaggle; CLIP, DINOv2 and Qwen3 have no VAE and passed. A GPU-only test covers it.
+
 ## 0.2.0.dev2 (2026-12-04)
 
 - Fix: `config.effective` failed Qwen-Image's text encoder on the Hub: transformers 5 adds

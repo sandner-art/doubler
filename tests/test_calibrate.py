@@ -155,3 +155,13 @@ def test_nonfinite_vae_statistics_are_no_target():
     student = {"components": {"vae": {"vae": {"latent_mean": [0.0] * 4, "latent_std": [1.0] * 4,
                                               "decode_rms": 0.5, "latent_channels": 4}}}}  # fmt: skip
     assert "latent_std_log2" not in compare({"components": comps}, student).get("vae", {})
+
+
+@pytest.mark.skipif(not __import__("torch").cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("name", ["sd15", "clip-vit-l"])
+def test_l1_calibrates_on_the_gpu(original, name, tmp_path):
+    """The statistics are plain numbers on the CPU; calibrating on the GPU must move them there
+    (the VAE fit did not: SD1.5, SDXL and FLUX.2 L1 doubles failed on Kaggle)."""
+    src, stats = original(name)
+    d = make(src, level="L1", budget="15MB", out=tmp_path / "l1", stats=stats, device="cuda")
+    assert not [c for c in d.report["checks"] if c["status"] == "fail"], d.report["checks"]
