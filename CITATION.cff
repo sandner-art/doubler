@@ -11,6 +11,7 @@ type: software
 authors:
   - family-names: Sandner
     given-names: Daniel
+    orcid: "https://orcid.org/0000-0002-1041-814X"
 repository-code: "https://github.com/sandner-art/doubler"
 license: Apache-2.0
 version: 0.3.0.dev1

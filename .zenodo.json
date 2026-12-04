@@ -4,7 +4,8 @@
   "upload_type": "software",
   "creators": [
     {
-      "name": "Sandner, Daniel"
+      "name": "Sandner, Daniel",
+      "orcid": "0000-0002-1041-814X"
     }
   ],
   "license": "Apache-2.0",
