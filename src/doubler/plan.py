@@ -129,10 +129,8 @@ def state_bytes(model, dtype: str) -> tuple[int, int]:
 # --------------------------------------------------------------------------- planning
 def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: str | None = None,
          min_layers: int = 2, statistics: bool = True, vocab: int | None = None) -> Plan:  # fmt: skip
-    if level not in ("L0", "L1"):
-        raise NotImplementedError(
-            f"level {level}: L0 (shape) and L1 (statistics) are implemented; L2 is planned"
-        )
+    if level not in ("L0", "L1", "L2"):
+        raise ValueError(f"level {level}: L0 (shape), L1 (statistics) or L2 (behaviour)")
     wiring = find_taps(layout)
     for name in list(wiring.taps):
         if name not in layout.models:
@@ -148,7 +146,12 @@ def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: 
     p = _evaluate(snap, layout, wiring, knobs, dtype, budget, level)
     # 2. over budget: halve head sizes of the largest components first, while that helps
     exhausted: set[str] = set()
+    # (L2 keeps head sizes: inherited heads, RoPE and attention scaling stay whole)
     while p.total_bytes > budget:
+        if level == "L2":
+            p.warnings.append(f"L2 keeps head sizes: the double ({p.total_bytes:,} B) exceeds the "
+                              f"budget ({budget:,} B); raise the budget")  # fmt: skip
+            break
         cands = [n for n in names if n not in exhausted and knobs[n].r < MAX_R
                  and rule_for(layout.models[n]).uses_r]  # fmt: skip
         if not cands:

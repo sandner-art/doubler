@@ -589,7 +589,7 @@ class Report:
                 f"measuring the double failed: {type(ex).__name__}: {ex}",
             )
             return
-        l1 = self.plan["level"] == "L1"
+        l1 = self.plan["level"] in ("L1", "L2")
         for name, entry in teacher["components"].items():
             if entry.get("nonfinite"):
                 self.add("numerics", "statistics.overflow", WARN,

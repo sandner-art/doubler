@@ -1,8 +1,8 @@
 # Method: structure-preserving doubles
 
 This note is the research side of doubler: what a double is, how each fidelity level is built,
-how fidelity is measured, and what is still open. The code implements L0 and the report;
-L1 and L2 are planned here.
+how fidelity is measured, and what is still open. The code implements L0, L1, the behaviour
+measures and a first version of L2, and the report measures all of them.
 
 ## 1. The problem
 
@@ -255,7 +255,7 @@ Statistics took 8 s (CLIP) to 167 s (FLUX.2 with model offload), calibration 2 s
 scale); generation lengths (a calibrated logit scale gives the original's sampling
 temperature, but the EOS probability stays random).
 
-## 5b. Behaviour measures (implemented) and L2 (planned)
+## 5b. Behaviour measures and L2
 
 What a model *does*, measured so that a 50 MB double and its 12 GB original are comparable
 (`doubler stats` collects it by default, `--no-behaviour` skips it; `calibrate/behaviour.py`):
@@ -269,7 +269,7 @@ What a model *does*, measured so that a 50 MB double and its 12 GB original are 
 | | agreement | cosine between the original's and the double's *prompt effects*: each prompt's final latents, pooled to 8x8, minus their mean over the prompts. The prompts share a seed, so the initial noise, which random weights keep, cancels |
 | language model | perplexity | per-token NLL of four fixed sentences |
 | | agreement | share of positions where the next-token argmax matches the original's |
-| | length | tokens until EOS of greedy answers to the prompts (chat template, 32 at most) |
+| | length | tokens until EOS of greedy answers to the prompts (chat template, 128 at most) |
 | encoder | similarity | correlation between the original's and the double's cosine matrices of the outputs for 8 texts and/or 8 pictures |
 
 The report shows them for every double whose statistics include a behaviour run: as INFO for
@@ -278,13 +278,65 @@ synthetic FLUX.1 original, an L1 double's prompt agreement is -0.01 (random), wh
 response (1.12x), seed spread (1.06x) and prompt spread (0.93x) are close to the original's:
 those follow from the scales L1 calibrates, agreement does not.
 
-### L2 (planned)
+### L2: inherited weights and distillation (implemented, first version)
 
-- importance-based pruning of heads, channels and blocks (Minitron for language models;
-  block removal as in BK-SDM for UNets, and Freepik's FLUX.1 Lite for MMDiT blocks);
-- a *shared low-rank basis* for the residual stream, so all layers stay coherent after width
-  reduction (project every residual write and read through the same basis);
-- a short distillation on outputs plus a few intermediate features.
+`make(folder, level="L2", ...)`, with `folder` holding the original's weights.
+
+**1. Inheritance** (`inherit.py`). The planner keeps head sizes at L2 (`r = 0`), so RoPE and
+attention scaling stay whole, and every parameter of the double is a slice of the original's:
+
+- *depth*: the double's layer `j` is the original's layer `sel[j]`, evenly spaced with the
+  first and last layer kept (`[0, 27]` for 2 of 28); stacks a pipeline reads by index keep their
+  leading layers; a UNet block's single resnet is its first (the one that changes channels);
+- *width*: a dimension of original size `n` and double size `n'` keeps `{s·w + j : s < n/w,
+  j < w'}` for the width pair `(w, w')` of a config field it is made of. This one rule covers a
+  plain width (leading channels), fused weights (q, k, v: the leading channels of each part;
+  FLUX.2's fused attention + SwiGLU projection, 9w, whose output projection reads 4w: the MLP
+  neurons the gate, the up and the down projection keep are the same) and whole heads (`heads ×
+  head size` is a pair of its own);
+- *wired widths*, which the planner derives from other components (`terms` in plan.json:
+  SDXL's 2048 = 768 + 1280 of two text encoders, FLUX.2's 7680 = three layers of a 2560-wide
+  encoder), are cut part by part, so the channels the double's text encoders still produce are
+  the ones its denoiser reads.
+
+An L2 double planned at the original's own size is the original, bit for bit (a test, for a
+language model and a UNet).
+
+**2. Calibration** to the original's activation statistics, as L1, when `stats` are given.
+
+**3. Distillation** (`distil.py`, `distil_steps`, 300 by default). The original runs on inputs
+it produces itself; each component of the double learns its counterpart's outputs:
+
+- pipelines: the original generates images for 32 prompts (8 steps), every call each component
+  receives is recorded on the CPU (text encoders' token ids; the denoiser's latents, timesteps
+  and text conditioning, along the original's own trajectories) and replayed to both; the
+  double's denoiser gets the conditioning cut to its encoders' channels;
+- language models: sequences sampled from the original, next-token KL divergence;
+- encoders: procedural pictures (shifted, flipped, recoloured) and prompts.
+
+The loss sums, over output tensors and the hidden states of the kept layers (the double's
+layer `j` against the original's `sel[j]`, on the kept channels), the MSE divided by the
+original's variance (KL for logits). AdamW, learning rate 3e-4 with warm-up and cosine decay.
+
+**First results** (a 4-layer Qwen3 trained on a small corpus here, its doubles with 2 layers):
+
+| Double | Perplexity on the behaviour sentences | Next token agrees with the original's |
+|---|---|---|
+| original | 2.59 | 100 % |
+| L1 (random weights, calibrated) | 306,000 | 0 % |
+| L2, inherited, no distillation | 14.9 | 44 % |
+| L2, inherited + 150 distillation steps | 4.72 | 80 % |
+
+On real originals: the Kaggle notebook makes an L2 double of each model (`MAKE_L2`,
+`L2_BUDGET`, 300 MB by default) while its weights are downloaded.
+
+Next: importance-based selection (block influence, `1 - cos(x_in, x_out)` of each block, is
+cheap to add to the statistics run; channels by activation magnitude) in place of evenly spaced
+layers and leading channels; intermediate features of the denoiser in the loss; a shared
+low-rank basis for the residual stream as an alternative to channel selection.
+
+**Licence.** An L2 double carries slices of the original's weights: it is a derivative, under
+the original's licence (the model card says so; L0/L1 doubles carry none).
 
 ## 6. Research questions
 

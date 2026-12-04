@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0.dev1 (2026-12-04)
+
+- **L2, first version**: `make(folder_with_weights, level="L2", ...)`.
+  - `inherit.py`: every parameter of the double is a slice of the original's. Layers evenly
+    spaced with first and last kept (leading layers where a pipeline reads by index); widths
+    by one rule, `{s·w + j : s < n/w, j < w'}`, which cuts plain widths, fused weights (q/k/v,
+    FLUX.2's fused attention + SwiGLU), whole heads and wired widths (SDXL's two encoders,
+    FLUX.2's three encoder layers) consistently. Head sizes are kept at L2. An L2 double at
+    the original's own size is the original, bit for bit.
+  - `distil.py`: the original runs on inputs it makes itself (pipelines: every component's
+    calls along its own trajectories, recorded on the CPU; language models: sampled
+    sequences; encoders: procedural pictures and prompts); each component of the double
+    learns its counterpart's outputs and kept layers' hidden states on the kept channels
+    (`distil_steps`, `distil_lr`, `distil_prompts`, `teacher_dtype`, `offload`).
+  - On a 4-layer Qwen3 trained here: 2-layer L2 doubles reach perplexity 14.9 inherited and
+    4.7 after 150 distillation steps (original 2.6, L1 306,000); next-token agreement 44 % and
+    80 % (L1 0 %).
+  - The model card and `taken` say that an L2 double carries slices of the original's weights
+    (a derivative, under its licence); behaviour is judged PASS/WARN/FAIL for L2.
+- Kaggle notebook: `MAKE_L2` makes an L2 double of each model while its weights are here
+  (`L2_BUDGET` 300 MB, `L2_MIN_LAYERS` 4, `L2_STEPS` 300).
+- Behaviour: greedy answers up to 128 tokens (Qwen3 0.6B's do not stop within 32).
+- CITATION.cff and .zenodo.json.
+
 ## 0.2.0.dev5 (2026-12-04)
 
 - **Behaviour measures** (`calibrate/behaviour.py`; docs/method.md, section 5b): what an

@@ -149,7 +149,12 @@ def taken(plan: Plan, snap: Snapshot) -> list[str]:
         items[1] = ("processor and scheduler files (verbatim); tokenizers with a vocabulary map ("
                     + ", ".join(f"{m.encoder or 'model'}: {m.size} of {m.old_size} tokens" for m in plan.wiring.vocab.values())
                     + ")")  # fmt: skip
-    if plan.level == "L1":
+    if plan.level == "L2":
+        items.append(
+            "the original's weights, sliced to the double's shapes (layers selected, channels and "
+            "heads cut; _doubler/inheritance.json): an L2 double is a derivative of the original"
+        )
+    if plan.level in ("L1", "L2"):
         items.append(
             "activation statistics of the original (per-block RMS, output scales, latent "
             "mean/std; _doubler/stats.json), which the random weights are calibrated to"
@@ -164,6 +169,18 @@ def taken(plan: Plan, snap: Snapshot) -> list[str]:
     return items
 
 
+def _weights_line(level: str) -> str:
+    if level == "L2":
+        return ("and its weights are **slices of the original's** (selected layers, cut channels and "
+                "heads), calibrated to its activation scales. It is a small model with some of the "
+                "original's behaviour, measured in `fidelity.md`; it is no replacement for the original.")  # fmt: skip
+    cal = " (calibrated to the original's activation scales)" if level == "L1" else ""
+    return (
+        f"but its weights are **random**{cal}. It is meant for tests and for research on code "
+        "paths, not for generating anything."
+    )
+
+
 def _write_card(snap: Snapshot, plan: Plan, out: Path) -> None:
     lic = licence_of(snap)
     lib = "transformers" if plan.layout.kind == "transformers-model" else "diffusers"
@@ -176,7 +193,7 @@ def _write_card(snap: Snapshot, plan: Plan, out: Path) -> None:
         "tags:",
         "- doubler",
         "- test-double",
-        "- random-weights",
+        "- random-weights" if plan.level != "L2" else "- inherited-weights",
         f"- doubler-{plan.level}",
         "---",
     ]
@@ -185,16 +202,15 @@ def _write_card(snap: Snapshot, plan: Plan, out: Path) -> None:
 # Double of `{snap.source}` ({plan.level}: {LEVEL_NAMES[plan.level]})
 
 A small **double** of [`{snap.source}`]: it loads with the same classes, takes the same inputs
-and returns the same shapes, but its weights are **random**{" (calibrated to the original's activation scales)" if plan.level == "L1" else ""}. It is meant for tests and for
-research on code paths, not for generating anything.
+and returns the same shapes, {_weights_line(plan.level)}
 
 - Built with [doubler](https://github.com/sandner-art/doubler) {__version__}
   from `{snap.source}`{f" at `{snap.revision}`" if snap.revision else ""}.
 - Size: {fmt_size(plan.total_bytes)}, {fmt_params(sum(c.params for c in plan.components.values()))} parameters
   (original: {fmt_params(orig) if orig else "unknown"} parameters).
-- Taken from the original: {"; ".join(taken(plan, snap))}. No weights.
+- Taken from the original: {"; ".join(taken(plan, snap))}.{" No weights." if plan.level != "L2" else ""}
 - Original licence: {lic.get("license_name") or lic.get("license") or "not stated in its model card"}.
-  The files copied verbatim carry their own terms; check them before you publish this double.
+  {"Its weights are slices of the original's: the original's licence applies to this double." if plan.level == "L2" else "The files copied verbatim carry their own terms; check them before you publish this double."}
 
 What it keeps and what it does not is measured in [`fidelity.md`](fidelity.md); every config
 change and its reason is in `{META_DIR}/plan.json`.

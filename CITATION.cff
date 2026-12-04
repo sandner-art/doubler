@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use doubler in your research, please cite it as below."
+title: "doubler: small, measured doubles of diffusion and language models"
+abstract: >-
+  doubler makes small doubles of diffusion and language models that load with the original's
+  classes, take the same inputs and return the same shapes, at three fidelity levels: L0
+  (shape: configs, tokenizers, schedulers, latent layouts), L1 (random weights calibrated to
+  the original's activation statistics) and L2 (the original's weights, sliced and distilled).
+  Every double comes with a fidelity report that measures what it keeps.
+type: software
+authors:
+  - family-names: Sandner
+    given-names: Daniel
+repository-code: "https://github.com/sandner-art/doubler"
+license: Apache-2.0
+version: 0.3.0.dev1
+date-released: "2026-12-04"
+keywords:
+  - test doubles
+  - model compression
+  - diffusion models
+  - language models
+  - pruning
+  - knowledge distillation
+  - activation statistics
+  - reproducibility

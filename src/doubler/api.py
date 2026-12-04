@@ -59,11 +59,14 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          out: str | Path | None = None, *, stats=None, seed: int = 0, dtype: str | None = None,
          revision: str | None = None, token: str | bool | None = None, min_layers: int = 2,
          statistics: bool = True, vocab: int | None = None, report: bool = True,
-         run: bool = True, device: str | None = None) -> Double:  # fmt: skip
+         run: bool = True, device: str | None = None, distil_steps: int = 300,
+         distil_lr: float = 3e-4, distil_prompts: int = 32, teacher_dtype: str = "auto",
+         offload: bool | str = False) -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
-    level:      'L0' (shape: configs, tokenizers, schedulers, layouts) or 'L1' (L0 calibrated
-                to the original's activation statistics; needs `stats`). L2 is planned.
+    level:      'L0' (shape: configs, tokenizers, schedulers, layouts), 'L1' (L0 calibrated
+                to the original's activation statistics; needs `stats`) or 'L2' (the original's
+                weights, sliced: `source` must be a local folder with them; inherit.py).
     budget:     total size of the double's weights, e.g. '50MB'.
     stats:      for L1: a stats file (or dict) from `doubler stats` / `collect` on the original.
                 At L0 it is optional and only measured against in the report.
@@ -76,9 +79,15 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     report:     write fidelity.json / fidelity.md; `run` also runs the double once.
     device:     where L1 calibration and the report's measurements run the double
                 (default: CUDA when there is one); building is always on the CPU.
+    distil_steps, distil_lr, distil_prompts: L2's distillation against the original (distil.py;
+                0 steps skips it);
+                `teacher_dtype` and `offload` load the original for it, as `collect` does.
     """
     if level == "L1" and stats is None:
         raise ValueError("L1 needs the original's statistics: stats='<file from doubler stats>'")
+    if level == "L2" and not Path(str(source)).is_dir():
+        raise ValueError("L2 starts from the original's weights: source must be a local folder with "
+                         "them (doubler fetch, or huggingface_hub.snapshot_download)")  # fmt: skip
     t0 = time.time()
     snap, p = plan_double(source, level, budget, dtype=dtype, revision=revision, token=token,
                           min_layers=min_layers, statistics=statistics, vocab=vocab)  # fmt: skip
@@ -89,12 +98,21 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     out = Path(out) if out else Path(_default_name(source, level))
     build(snap, p, out, seed=seed)
     log.info("%s: built %s (%.0f s)", level, out, time.time() - t0)
+    if level == "L2":
+        import json
+
+        from .inherit import inherit
+        from .snapshot import replace_file
+
+        replace_file(
+            out / "_doubler" / "inheritance.json", json.dumps(inherit(out, source), indent=1) + "\n"
+        )
     if stats is not None:
         from .calibrate import load, save
 
         st = load(stats)
         save(st, out / "_doubler" / "stats.json")
-        if level == "L1":
+        if level in ("L1", "L2"):
             import json
 
             from .calibrate import calibrate
@@ -103,6 +121,17 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
             from .snapshot import replace_file
 
             replace_file(out / "_doubler" / "calibration.json", json.dumps(log_, indent=1) + "\n")
+    if level == "L2" and distil_steps:
+        import json
+
+        from .calibrate.drive import Spec
+        from .distil import distil
+        from .snapshot import replace_file
+
+        spec = Spec.from_dict(st["spec"]) if stats is not None else Spec()
+        d_log = distil(out, source, spec, steps=distil_steps, lr=distil_lr, device=device, dtype=teacher_dtype,
+                       offload=offload, n_prompts=distil_prompts, seed=seed)  # fmt: skip
+        replace_file(out / "_doubler" / "distillation.json", json.dumps(d_log, indent=1) + "\n")
     rep = None
     if report:
         from .report import write_report

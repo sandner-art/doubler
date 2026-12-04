@@ -1,0 +1,337 @@
+"""L2, step 2: a short distillation of the inherited double against the original.
+
+The original runs on inputs it produces itself, and the double learns to give the same outputs:
+
+- **pipelines**: the original pipeline generates images for `PROMPTS` (8 steps); every call each
+  component receives on the way (text encoders' token ids, the denoiser's latents, timesteps and
+  text conditioning along the original's own trajectories) is recorded on the CPU and replayed
+  to the original component and the double's. The double's denoiser gets the text conditioning
+  cut to the channels its own text encoders produce (inherit.Widths: the same cut as its weights);
+- **language models**: sequences sampled from the original (plus fixed sentences), with the KL
+  divergence of the next-token distributions;
+- **encoders**: procedural pictures (shifted, flipped, recoloured) and prompts.
+
+The loss compares every output tensor and, where the model returns them, the hidden states of
+the layers the double kept (layer ``j`` of the double against layer ``sel[j]`` of the original),
+each on the channels the double kept, normalised by the original's variance. Nothing of the
+original is written but the double's own weights.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import re
+import time
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+from .calibrate.drive import PROMPTS, Spec
+from .inherit import Widths, select, widths_of
+
+log = logging.getLogger("doubler")
+
+SUBJECTS = ("a lighthouse", "an old fisherman", "a bowl of ramen", "a tiny city with trains", "a red fox",
+            "a glass teapot", "a mountain village", "a knight in armour", "a sailing ship", "a robot",
+            "a cat on a windowsill", "a forest path", "a desert canyon", "a violin", "a space station",
+            "a bicycle")  # fmt: skip
+STYLES = ("photo, natural light", "oil painting", "isometric illustration", "pencil sketch", "watercolour",
+          "studio product shot", "at night, neon lights", "low-poly 3D render")  # fmt: skip
+SEEDS_TEXT = ("The", "In the beginning", "Water", "My favourite", "Scientists have", "Once upon a time",
+              "The capital of", "To make bread,")  # fmt: skip
+# conditioning a denoiser reads from text encoders: cut to the double's channels
+COND = re.compile(r"encoder_hidden_states|pooled|text_embeds|prompt_embeds|context")
+NOT_COND = re.compile(r"_ids$|mask|timestep|guidance|sample|^hidden_states$")
+
+
+def prompts(n: int) -> list[str]:
+    out = [f"{s}, {t}" for t in STYLES for s in SUBJECTS]
+    return list(PROMPTS) + out[: max(0, n - len(PROMPTS))]
+
+
+# --------------------------------------------------------------------------- tensors
+def _map(x, fn, key=""):
+    if torch.is_tensor(x):
+        return fn(x, key)
+    if isinstance(x, dict):
+        return {k: _map(v, fn, k) for k, v in x.items()}
+    if isinstance(x, tuple | list):
+        return type(x)(_map(v, fn, key) for v in x)
+    return x
+
+
+def _cpu(x, key=""):
+    return x.detach().to("cpu", copy=True)
+
+
+def _to(device, dtype):
+    def f(x, key=""):
+        x = x.to(device)
+        return x.to(dtype) if x.is_floating_point() else x
+
+    return f
+
+
+def _cut(W: Widths):
+    """Text conditioning, cut to the channels the double's text encoders produce."""
+
+    def f(x, key=""):
+        if not x.is_floating_point() or x.ndim < 2 or not COND.search(key) or NOT_COND.search(key):
+            return x
+        n = x.shape[-1]
+        m = W.target(n)
+        if m is None or m >= n:
+            return x
+        idx, _ = W.pick(n, m)
+        return x.index_select(-1, idx.to(x.device))
+
+    return f
+
+
+def _outputs(o) -> dict:
+    """Named tensors of a module's output (ModelOutput, tuple or tensor), hidden states as a list."""
+    if torch.is_tensor(o):
+        return {"out": o}
+    if hasattr(o, "to_tuple") or isinstance(o, dict):
+        return {k: v for k, v in dict(o).items() if v is not None}
+    if isinstance(o, tuple | list):
+        return {f"out{i}": v for i, v in enumerate(o) if torch.is_tensor(v)}
+    sample = getattr(o, "sample", None)
+    return {"out": sample} if sample is not None else {}
+
+
+def _restrict(t: torch.Tensor, s: torch.Tensor, W: Widths) -> torch.Tensor | None:
+    """The original's tensor `t` on the double's entries (shape of `s`), or None."""
+    if t.ndim != s.ndim:
+        return None
+    for d, (n, m) in enumerate(zip(t.shape, s.shape, strict=True)):
+        if n != m:
+            if m > n:
+                return None
+            idx, _ = W.pick(n, m)
+            t = t.index_select(d, idx.to(t.device))
+    return t
+
+
+def match_loss(t_out, s_out, W: Widths, leading: bool = False) -> tuple[torch.Tensor, int]:
+    """Sum over output tensors (and kept hidden states) of MSE / Var(original), or KL for logits."""
+    T, S = _outputs(t_out), _outputs(s_out)
+    total, n = None, 0
+    for k, s in S.items():
+        t = T.get(k)
+        if t is None:
+            continue
+        pairs = []
+        if isinstance(s, tuple | list) and isinstance(t, tuple | list):  # hidden states, attentions
+            s = [x for x in s if torch.is_tensor(x)]
+            t = [x for x in t if torch.is_tensor(x)]
+            if not s or not t:
+                continue
+            idx = (
+                [0] + [j + 1 for j in select(len(t) - 1, len(s) - 1, leading)]
+                if len(t) != len(s)
+                else range(len(t))
+            )
+            pairs = [(t[i], x) for i, x in zip(idx, s, strict=False)]
+        elif torch.is_tensor(s) and torch.is_tensor(t):
+            pairs = [(t, s)]
+        for tt, ss in pairs:
+            if k == "logits" and tt.shape == ss.shape:
+                loss = F.kl_div(F.log_softmax(ss.float(), -1), F.log_softmax(tt.float(), -1), log_target=True,
+                                reduction="batchmean") / max(1, ss.shape[-2] if ss.ndim > 2 else 1)  # fmt: skip
+            else:
+                tt = _restrict(tt, ss, W)
+                if tt is None or not tt.is_floating_point():
+                    continue
+                tt = tt.float()
+                loss = F.mse_loss(ss.float(), tt) / (tt.var() + 1e-6)
+            total = loss if total is None else total + loss
+            n += 1
+    return (total if total is not None else torch.zeros(())), n
+
+
+# --------------------------------------------------------------------------- data
+class Recorder:
+    """Calls (args, kwargs) a component receives, kept on the CPU."""
+
+    def __init__(self, module, limit: int):
+        self.calls, self.limit = [], limit
+        self.h = module.register_forward_pre_hook(self.pre, with_kwargs=True)
+
+    def pre(self, mod, args, kwargs):
+        if len(self.calls) < self.limit:
+            self.calls.append((_map(args, _cpu), _map(kwargs, _cpu)))
+
+    def close(self):
+        self.h.remove()
+
+
+def _lm_calls(model, tok, device, n_seq: int, new: int, seed: int) -> list:
+    from .calibrate.behaviour import TEXTS
+
+    torch.manual_seed(seed)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+    tok.padding_side = "left"
+    texts = list(TEXTS)
+    starts = list(SEEDS_TEXT) + list(PROMPTS)
+    per = max(1, n_seq // len(starts))
+    for s in starts:
+        x = tok(s, return_tensors="pt").to(device)
+        y = model.generate(**x, do_sample=True, top_k=50, max_new_tokens=new, num_return_sequences=per,
+                           pad_token_id=tok.pad_token_id)  # fmt: skip
+        texts += tok.batch_decode(y, skip_special_tokens=True)
+    tok.padding_side = "right"
+    calls = []
+    for i in range(0, len(texts), 8):
+        enc = tok(
+            texts[i : i + 8],
+            padding=True,
+            truncation=True,
+            max_length=new + 16,
+            return_tensors="pt",
+        )
+        calls.append(((), {"input_ids": enc["input_ids"], "attention_mask": enc["attention_mask"],
+                           "output_hidden_states": True}))  # fmt: skip
+    return calls
+
+
+def _encoder_calls(m, tok, n: int, seed: int) -> list:
+    from .calibrate.behaviour import pictures
+    from .calibrate.stats import _vision_only, is_dual
+
+    g = torch.Generator().manual_seed(seed)
+    calls = []
+    vision = is_dual(m) or _vision_only(m)
+    vis = getattr(m.config, "vision_config", None) or m.config
+    size = getattr(vis, "image_size", 224)
+    size = size[0] if isinstance(size, list | tuple) else size
+    base = pictures(size)
+    texts = prompts(8 * n)
+    for b in range(n):
+        kw = {"output_hidden_states": True}
+        if vision:
+            px = base[torch.randint(0, len(base), (8,), generator=g)]
+            px = torch.roll(
+                px, (int(torch.randint(-size // 4, size // 4, (1,), generator=g)),) * 2, (-1, -2)
+            )
+            if b % 2:
+                px = px.flip(-1)
+            px = px * (0.6 + 0.8 * torch.rand(8, 3, 1, 1, generator=g)) + 0.2 * torch.randn(
+                8, 3, 1, 1, generator=g
+            )
+            kw["pixel_values"] = px
+        if tok is not None and not _vision_only(m):
+            enc = tok(texts[8 * b : 8 * b + 8], padding=True, truncation=True, return_tensors="pt")
+            kw["input_ids"], kw["attention_mask"] = enc["input_ids"], enc["attention_mask"]
+        calls.append(((), kw))
+    return calls
+
+
+# --------------------------------------------------------------------------- training
+def _train(name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_) -> dict:
+    s_mod.train()
+    s_mod.requires_grad_(True)
+    opt = torch.optim.AdamW(
+        [p for p in s_mod.parameters() if p.is_floating_point()], lr=lr, weight_decay=0.0
+    )
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda i: min(1.0, (i + 1) / 20) * 0.5 * (1 + math.cos(math.pi * i / steps))
+    )
+    cut, to_t, to_s = _cut(W), _to(device, t_dtype), _to(device, torch.float32)
+    first = last = None
+    t0 = time.time()
+    from transformers import PreTrainedModel
+
+    hidden = isinstance(s_mod, PreTrainedModel)  # its hidden states: the kept layers compared too
+    for i in range(steps):
+        args, kwargs = calls[i % len(calls)]
+        if hidden and kwargs.get("return_dict", True) is not False:
+            kwargs = {**kwargs, "output_hidden_states": True}
+        with torch.no_grad():
+            t_out = t_mod(*_map(args, to_t), **_map(kwargs, to_t))
+        s_out = s_mod(*_map(_map(args, cut), to_s), **_map(_map(kwargs, cut), to_s))
+        loss, n = match_loss(t_out, s_out, W, leading)
+        if n == 0:
+            return {"component": name, "skipped": "no comparable outputs"}
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(s_mod.parameters(), 1.0)
+        opt.step()
+        sched.step()
+        v = float(loss.detach()) / n
+        first = v if first is None else first
+        last = v if last is None else 0.9 * last + 0.1 * v
+    s_mod.eval()
+    s_mod.requires_grad_(False)
+    log_.info("L2: %s distilled: %d steps on %d calls, loss %.3g -> %.3g (%.0f s)", name or ".", steps, len(calls),
+              first, last, time.time() - t0)  # fmt: skip
+    return {"component": name or ".", "steps": steps, "calls": len(calls), "loss_first": first, "loss_last": last,
+            "lr": lr}  # fmt: skip
+
+
+def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: float = 3e-4,
+           device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int = 32,
+           seed: int = 0) -> list:  # fmt: skip
+    """Distil a double (already inherited, inherit.py) from the original in `source` in place."""
+    import json
+
+    from .calibrate.fit import _save
+    from .calibrate.stats import Target, _vision_only, is_dual
+
+    double_dir = Path(double_dir)
+    plan = json.loads((double_dir / "_doubler" / "plan.json").read_text())["plan"]
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    spec = spec or Spec()
+    t0 = time.time()
+    torch.manual_seed(seed)
+    teacher = Target(source, dtype=dtype, device=device, offload=offload)
+    student = Target(double_dir, dtype="float32", device=device)
+    from .inherit import _cfg
+
+    configs = {
+        n or ".": (_cfg(teacher.modules[n]), _cfg(m))
+        for n, m in student.modules.items()
+        if n in teacher.modules
+    }
+    W = widths_of(plan, configs)
+    taps = plan.get("taps") or {}
+    out: list = []
+    with torch.no_grad():
+        if teacher.pipe is not None:
+            recs = {
+                n: Recorder(m, limit=4 * n_prompts * spec.behaviour_steps)
+                for n, m in teacher.driven().items()
+            }
+            try:
+                teacher.drive(Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps,
+                                   seed=seed, images=spec.images))  # fmt: skip
+            finally:
+                for r in recs.values():
+                    r.close()
+            data = {n: r.calls for n, r in recs.items()}
+        else:
+            data = {}
+            for n, m in teacher.driven().items():
+                if "CausalLM" in type(m).__name__ and teacher.tokenizer is not None:
+                    data[n] = _lm_calls(
+                        m, teacher.tokenizer, device, n_seq=4 * n_prompts, new=48, seed=seed
+                    )
+                elif is_dual(m) or _vision_only(m) or teacher.tokenizer is not None:
+                    data[n] = _encoder_calls(m, teacher.tokenizer, n=n_prompts, seed=seed)
+    log.info("L2: recorded the original's calls (%s) in %.0f s",
+             ", ".join(f"{n or '.'}: {len(c)}" for n, c in data.items()), time.time() - t0)  # fmt: skip
+    for n, calls in data.items():
+        if n not in student.modules or not calls:
+            out.append({"component": n or ".", "skipped": "no calls"})
+            continue
+        t_mod = teacher.modules[n]
+        t_dtype = next(t_mod.parameters()).dtype
+        out.append(_train(n, t_mod, student.modules[n], calls, W, steps, lr, device, t_dtype,
+                          (n or ".") in taps, log))  # fmt: skip
+    del teacher
+    _save(student, plan, double_dir)
+    log.info("L2: distilled in %.0f s", time.time() - t0)
+    return out

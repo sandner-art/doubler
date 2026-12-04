@@ -135,9 +135,14 @@ def test_qwen3_lm_keeps_gqa_and_head_dim():
     assert c["vocab_size"] == 151936 and c["tie_word_embeddings"] is True
 
 
-def test_level_l2_is_not_there_yet():
-    with pytest.raises(NotImplementedError):
-        _plan("sd15", level="L2")
+def test_l2_plans_keep_head_sizes():
+    """L2 inherits heads whole: no head-size halving, a warning when that misses the budget."""
+    p0, p2 = _plan("flux2-klein", level="L0"), _plan("flux2-klein", level="L2")
+    assert any(c.knobs.r for c in p0.components.values())
+    assert not any(c.knobs.r for c in p2.components.values())
+    assert any("L2 keeps head sizes" in w for w in p2.warnings)
+    with pytest.raises(ValueError):
+        _plan("sd15", level="L3")
 
 
 @pytest.mark.parametrize("budget", ["50MB", "30MB", "20MB"])

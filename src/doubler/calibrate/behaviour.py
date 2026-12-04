@@ -14,7 +14,7 @@ cosines, curves normalised to 1), so a 50 MB double and a 12 GB original are com
   - **final**: the final latents of each prompt, pooled to 8 x 8: agreement with the original's
     prompt effects (each prompt's latents minus the mean over prompts; the shared seed cancels);
 - language models: **nll** per token of fixed texts (perplexity), **top1** next-token ids
-  (agreement), **length** of greedy answers to the prompts (32 new tokens at most);
+  (agreement), **length** of greedy answers to the prompts (128 new tokens at most);
 - encoders: **similarity**, the cosine matrix of the outputs for 8 texts and/or 8 pictures.
 
 L0 and L1 doubles keep none of this (random weights): their numbers are the baseline an L2 double
@@ -42,7 +42,7 @@ TEXTS = (
     "She opened the window and the smell of rain filled the room.",
     "In 1969, two astronauts walked on the surface of the Moon.",
 )
-MAX_NEW = 32
+MAX_NEW = 128
 POOL = 8
 
 

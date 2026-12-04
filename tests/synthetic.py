@@ -54,3 +54,56 @@ def teacher(fixture: Path, out: Path, budget: str = "40MB", min_layers: int = 3)
             imprint(m)
     _save(t, json.loads((out / "_doubler/plan.json").read_text())["plan"], out)
     return out
+
+
+# a corpus a tiny language model learns in a few hundred steps: what "behaviour" means for L2
+_ANIMALS = ("cat", "dog", "fox", "horse", "bird", "fish", "lion", "mouse")
+_VERBS = ("sees", "follows", "finds", "watches", "chases", "meets")
+_PLACES = ("garden", "forest", "river", "house", "field", "village")
+
+
+def corpus() -> list[str]:
+    from doubler.calibrate.behaviour import TEXTS
+
+    out = list(TEXTS)
+    for i, a in enumerate(_ANIMALS):
+        for j, v in enumerate(_VERBS):
+            b = _ANIMALS[(i + j + 1) % len(_ANIMALS)]
+            out.append(f"The {a} {v} the {b} in the {_PLACES[(i * j) % len(_PLACES)]}.")
+    return out
+
+
+def trained_lm(fixture: Path, out: Path, steps: int = 300, budget: str = "40MB", min_layers: int = 4,
+               seed: int = 7) -> Path:  # fmt: skip
+    """A small language model trained on `corpus()`: an original whose behaviour (perplexity,
+    next tokens) random weights cannot have. Built with its own seed, so no double shares its
+    initialisation."""
+    import transformers as T
+
+    out = Path(out)
+    shutil.rmtree(out, ignore_errors=True)
+    make(fixture, budget=budget, out=out, report=False, min_layers=min_layers, seed=seed)
+    torch.manual_seed(seed)
+    model = T.AutoModelForCausalLM.from_pretrained(out, dtype=torch.float32)
+    tok = T.AutoTokenizer.from_pretrained(out)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+    texts = corpus()
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
+    model.train()
+    g = torch.Generator().manual_seed(seed)
+    for _ in range(steps):
+        batch = [texts[int(i)] for i in torch.randint(0, len(texts), (8,), generator=g)]
+        enc = tok(batch, padding=True, return_tensors="pt")
+        labels = enc["input_ids"].masked_fill(enc["attention_mask"] == 0, -100)
+        loss = model(**enc, labels=labels).loss
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    model.eval()
+    t = Target(out, dtype="float32")
+    with torch.no_grad():
+        for p_t, p in zip(t.modules[""].parameters(), model.parameters(), strict=True):
+            p_t.copy_(p)
+    _save(t, json.loads((out / "_doubler/plan.json").read_text())["plan"], out)
+    return out

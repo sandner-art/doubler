@@ -1,0 +1,28 @@
+{
+  "title": "doubler: small, measured doubles of diffusion and language models",
+  "description": "doubler makes small doubles of diffusion and language models that load with the original's classes, take the same inputs and return the same shapes, at three fidelity levels: L0 (shape: configs, tokenizers, schedulers, latent layouts), L1 (random weights calibrated to the original's activation statistics) and L2 (the original's weights, sliced and distilled). Every double comes with a fidelity report that measures what it keeps.",
+  "upload_type": "software",
+  "creators": [
+    {
+      "name": "Sandner, Daniel"
+    }
+  ],
+  "license": "Apache-2.0",
+  "keywords": [
+    "test doubles",
+    "model compression",
+    "diffusion models",
+    "language models",
+    "pruning",
+    "knowledge distillation",
+    "activation statistics",
+    "reproducibility"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/sandner-art/doubler",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

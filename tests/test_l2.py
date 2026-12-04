@@ -1,0 +1,147 @@
+"""L2: the original's weights, sliced (inherit.py), then distilled (distil.py)."""
+
+import json
+
+import pytest
+import torch
+from conftest import fixture_path
+from synthetic import teacher
+
+from doubler import make
+from doubler.inherit import Widths, select
+
+
+def test_depth_selection():
+    assert select(28, 2) == [0, 27]
+    assert select(12, 4) == [0, 4, 7, 11]
+    assert select(2, 1) == [0]  # a UNet block's first resnet: the one that changes channels
+    assert select(36, 27, leading=True) == list(range(27))  # layers a pipeline reads by index
+    assert select(3, 5) == [0, 1, 2]
+
+
+def test_width_rules():
+    W = Widths()
+    W.pairs |= {(768, 128), (3072, 512), (2048, 256)}
+    idx, how = W.pick(768, 128)
+    assert idx.tolist() == list(range(128)) and how == "width"
+    idx, how = W.pick(3 * 768, 3 * 128)  # fused q, k, v: the leading channels of each
+    assert idx.tolist() == list(range(128)) + list(range(768, 896)) + list(range(1536, 1664))
+    assert how == "3 parts"
+    idx, _ = W.pick(2048, 256)  # heads x head size, a pair of its own: whole heads
+    assert idx.tolist() == list(range(256))
+    # FLUX.2's fused attention + SwiGLU projection (3w + 2 x 3w) and its output projection
+    # (w + 3w): the MLP neurons both keep are the same ones
+    W2 = Widths(pairs={(3072, 128)})
+    fused, _ = W2.pick(9 * 3072, 9 * 128)
+    out, _ = W2.pick(4 * 3072, 4 * 128)
+    gate = [i - 3 * 3072 for i in fused.tolist() if 3 * 3072 <= i < 6 * 3072]
+    up = [i - 6 * 3072 for i in fused.tolist() if i >= 6 * 3072]
+    mlp_in = [i - 3072 for i in out.tolist() if i >= 3072]
+    assert gate == up == mlp_in
+    # SDXL: the UNet reads both text encoders, concatenated
+    W3 = Widths(
+        pairs={(768, 128), (1280, 160)}, composite={(2048, 288): [(768, 128, 1), (1280, 160, 1)]}
+    )
+    idx, how = W3.pick(2048, 288)
+    assert how == "wired" and idx.tolist() == list(range(128)) + list(range(768, 928))
+    assert W3.target(2048) == 288 and W3.target(768) == 128
+
+
+def test_an_l2_double_at_full_size_is_the_original(tmp_path):
+    import transformers as T
+
+    src = teacher(fixture_path("qwen3-0.6b"), tmp_path / "o")
+    d = make(
+        src,
+        level="L2",
+        budget="10GB",
+        out=tmp_path / "d",
+        min_layers=100,
+        report=False,
+        distil_steps=0,
+    )
+    a = T.AutoModelForCausalLM.from_pretrained(src, dtype=torch.float32)
+    b = T.AutoModelForCausalLM.from_pretrained(d.path, dtype=torch.float32)
+    x = torch.randint(0, 1000, (2, 9))
+    with torch.no_grad():
+        assert torch.equal(a(x).logits, b(x).logits)
+    log = json.loads((d.path / "_doubler/inheritance.json").read_text())
+    assert log[0]["unmatched"] == [] and log[0]["sliced"] == 0
+
+
+def test_an_l2_unet_at_full_size_is_the_original(tmp_path):
+    from diffusers import UNet2DConditionModel
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o")
+    d = make(
+        src,
+        level="L2",
+        budget="10GB",
+        out=tmp_path / "d",
+        min_layers=100,
+        report=False,
+        distil_steps=0,
+    )
+    a = UNet2DConditionModel.from_pretrained(src, subfolder="unet")
+    b = UNet2DConditionModel.from_pretrained(d.path, subfolder="unet")
+    x, c = torch.randn(1, 4, 16, 16), torch.randn(1, 7, a.config.cross_attention_dim)
+    with torch.no_grad():
+        assert torch.equal(a(x, 10, c).sample, b(x, 10, c).sample)
+
+
+@pytest.mark.parametrize("name", ["sd15", "sdxl", "flux2-klein"])
+def test_l2_pipelines_inherit_and_distil(name, tmp_path):
+    """End to end on synthetic originals: inherited (narrower) weights, conditioning cut to the
+    double's encoders' channels (SDXL: two encoders concatenated; FLUX.2: three layers of one),
+    a few distillation steps per component, a report without failures outside behaviour."""
+    from doubler.calibrate import Spec, collect
+
+    # wide enough originals that L2, which keeps head sizes, can cut them (FLUX.2's 151k-token
+    # text encoder keeps its synthetic original at the smallest widths: no cut, the run is tested)
+    wide = {"sd15": "120MB", "sdxl": "150MB"}.get(name, "40MB")
+    src = teacher(fixture_path(name), tmp_path / "o", budget=wide, min_layers=2)
+    st = collect(src, Spec(prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2),
+                 behaviour=True)  # fmt: skip
+    d = make(
+        src,
+        level="L2",
+        budget="6MB",
+        out=tmp_path / "d",
+        stats=st,
+        distil_steps=4,
+        distil_prompts=2,
+    )
+    inh = json.loads((d.path / "_doubler/inheritance.json").read_text())
+    if name != "flux2-klein":
+        assert sum(c["sliced"] for c in inh) > 0, inh
+        assert any("wired" in c["how"] or "parts" in str(c["how"]) for c in inh), inh
+    dist = json.loads((d.path / "_doubler/distillation.json").read_text())
+    trained = [c for c in dist if "steps" in c]
+    assert {c["component"] for c in trained} >= {"text_encoder"}, dist
+    assert all(c["loss_last"] == c["loss_last"] for c in trained), dist  # finite
+    bad = [c for c in d.report["checks"] if c["status"] == "fail" and c["group"] != "behaviour"]
+    assert not bad, bad
+    assert any(
+        c["group"] == "behaviour" and c["status"] in ("pass", "warn", "fail")
+        for c in d.report["checks"]
+    )
+
+
+@pytest.mark.slow
+def test_l2_keeps_what_a_trained_original_learned(tmp_path):
+    """A small Qwen3 trained on a corpus (perplexity about 10 on the behaviour sentences): an L2
+    double with half its layers keeps much of it; an L1 double, random, keeps none."""
+    from synthetic import trained_lm
+
+    from doubler.calibrate import Spec, collect
+
+    src = trained_lm(fixture_path("qwen3-0.6b"), tmp_path / "o", steps=300)
+    st = collect(src, Spec(size=128, steps=2), behaviour=True)
+    res = {}
+    for lvl, steps in (("L1", 0), ("L2", 0), ("L2", 150)):
+        d = make(src, level=lvl, budget="22MB", out=tmp_path / f"{lvl}{steps}", min_layers=2, stats=st,
+                 distil_steps=steps)  # fmt: skip
+        c = {c["id"]: c["detail"] for c in d.report["checks"] if c["group"] == "behaviour"}
+        res[(lvl, steps)] = float(c["behaviour.perplexity"].split()[1])
+    assert res[("L1", 0)] > 1e4
+    assert res[("L2", 0)] < 100 and res[("L2", 150)] < 0.6 * res[("L2", 0)], res

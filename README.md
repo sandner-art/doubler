@@ -94,13 +94,21 @@ can overflow; doubler marks inf/nan blocks and does not calibrate to them).
 |---|---|---|---|
 | **L0 shape** | random | classes, interface configs, tokenizer and chat template, scheduler, latent layout and statistics, read layers, dtype | **implemented** |
 | **L1 statistics** | random, calibrated | L0 + per-block activation scale, output scale (logit temperature), latent mean/std | **implemented** |
-| **L2 behaviour** | pruned + distilled from the original | L1 + rough behaviour (prompt following, settling, CFG response) | planned |
+| **L2 behaviour** | the original's, sliced (layers selected, channels and heads cut), then distilled against it | L1 + some of the original's behaviour (prompt following, settling, CFG response, next tokens), measured | **first version** |
 
-Behaviour is already measured: `doubler stats` records how the original settles, responds to
-CFG, spreads over seeds and prompts (diffusion), its perplexity and answer lengths (language
-models) or the similarity structure of its outputs (encoders), and every report compares the
-double with it. L0/L1 doubles show the baseline that L2 has to beat
-([docs/method.md](docs/method.md#5b-behaviour-measures-implemented-and-l2-planned)).
+Behaviour is measured: `doubler stats` records how the original settles, responds to CFG,
+spreads over seeds and prompts (diffusion), its perplexity and answer lengths (language models)
+or the similarity structure of its outputs (encoders), and every report compares the double
+with it. L0/L1 doubles show the baseline; L2 doubles are judged by it. An L2 double needs the
+original's weights in a local folder, and it is a derivative of the original (its licence
+applies). On a small language model trained here, a 2-of-4-layer L2 double keeps a perplexity
+of 4.7 where the original has 2.6 and an L1 double 300,000
+([docs/method.md](docs/method.md#5b-behaviour-measures-and-l2)).
+
+```python
+make("path/to/original-with-weights", level="L2", budget="300MB", stats="original.stats.json",
+     min_layers=4, distil_steps=300)
+```
 
 How each level is built and measured: [docs/method.md](docs/method.md).
 
