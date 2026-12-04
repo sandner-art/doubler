@@ -132,12 +132,13 @@ def _nmse(s: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
     return ((s - t) ** 2 / ms.clamp_min(floor)).mean()
 
 
-def match_loss(t_out, s_out, W: Widths, leading: bool = False,
-               sels: list | None = None) -> tuple[torch.Tensor, int]:  # fmt: skip
-    """Sum over output tensors (and kept hidden states) of the per-channel normalised MSE, or KL
-    for logits. `sels`: the layers inheritance kept, to pair the double's hidden states with."""
+def _pairs(t_out, s_out, W: Widths, leading: bool = False, sels: list | None = None) -> list:
+    """(name, original's tensor, double's tensor) for every output the two can be compared on:
+    output tensors, and hidden states of the kept layers (the double's layer `j` against the
+    original's `sel[j]`). The original's tensors are cut to the double's channels; logits are
+    kept whole (same vocabulary)."""
     T, S = _outputs(t_out), _outputs(s_out)
-    total, n = None, 0
+    out = []
     for k, s in S.items():
         t = T.get(k)
         if t is None:
@@ -159,17 +160,78 @@ def match_loss(t_out, s_out, W: Widths, leading: bool = False,
         elif torch.is_tensor(s) and torch.is_tensor(t):
             pairs = [(t, s)]
         for tt, ss in pairs:
-            if k == "logits" and tt.shape == ss.shape:
-                loss = F.kl_div(F.log_softmax(ss.float(), -1), F.log_softmax(tt.float(), -1), log_target=True,
-                                reduction="batchmean") / max(1, ss.shape[-2] if ss.ndim > 2 else 1)  # fmt: skip
-            else:
+            if not tt.is_floating_point():
+                continue
+            if not (k == "logits" and tt.shape == ss.shape):
                 tt = _restrict(tt, ss, W)
-                if tt is None or not tt.is_floating_point():
+                if tt is None:
                     continue
-                loss = _nmse(ss.float(), tt.float())
-            total = loss if total is None else total + loss
-            n += 1
+            out.append((k, tt.float(), ss.float()))
+    return out
+
+
+def match_loss(t_out, s_out, W: Widths, leading: bool = False,
+               sels: list | None = None) -> tuple[torch.Tensor, int]:  # fmt: skip
+    """Sum over output tensors (and kept hidden states) of the per-channel relative error, or KL
+    for logits. `sels`: the layers inheritance kept, to pair the double's hidden states with."""
+    total, n = None, 0
+    for k, tt, ss in _pairs(t_out, s_out, W, leading, sels):
+        if k == "logits" and tt.shape == ss.shape:
+            loss = F.kl_div(F.log_softmax(ss, -1), F.log_softmax(tt, -1), log_target=True,
+                            reduction="batchmean") / max(1, ss.shape[-2] if ss.ndim > 2 else 1)  # fmt: skip
+        else:
+            loss = _nmse(ss, tt)
+        total = loss if total is None else total + loss
+        n += 1
     return (total if total is not None else torch.zeros(())), n
+
+
+def contrast_loss(t1, s1, t2, s2, W: Widths, leading: bool = False,
+                  sels: list | None = None) -> tuple[torch.Tensor, int]:  # fmt: skip
+    """How two calls differ, the double's against the original's: for every comparable output,
+    the error of the double's difference relative to the original's difference.
+
+    Two prompts on the same latents and timestep (a denoiser), or two prompts (a text encoder),
+    differ by what the prompt changes, a small part of each output: the noise-prediction error
+    can be low while that part is lost entirely (the first L2 doubles of SD 1.5, SDXL and FLUX.2
+    ignored their prompt at a relative error of 0.28). This loss is that part, and nothing else."""
+    total, n = None, 0
+    a, b = _pairs(t1, s1, W, leading, sels), _pairs(t2, s2, W, leading, sels)
+    for (ka, ta, sa), (kb, tb, sb) in zip(a, b, strict=False):
+        if ka != kb or ka == "logits" or ta.shape != tb.shape or sa.shape != sb.shape:
+            continue
+        dt, ds = ta - tb, sa - sb
+        ref = dt.pow(2).mean()
+        if float(ref) <= 1e-12 * (float(ta.pow(2).mean()) + 1e-12):
+            continue
+        loss = (ds - dt).pow(2).mean() / ref
+        total = loss if total is None else total + loss
+        n += 1
+    return (total if total is not None else torch.zeros(())), n
+
+
+def _swap(kw: dict, other: dict) -> dict | None:
+    """`kw` with its text conditioning taken from `other` (same shapes), or None if it has none."""
+    out, swapped = dict(kw), False
+    for k, v in kw.items():
+        o = other.get(k)
+        if isinstance(v, dict) and isinstance(o, dict):
+            sub = _swap(v, o)
+            if sub is not None:
+                out[k], swapped = sub, True
+        elif (
+            torch.is_tensor(v) and torch.is_tensor(o) and COND.search(k) and not NOT_COND.search(k)
+        ):
+            if v.shape == o.shape and not torch.equal(v, o):
+                out[k], swapped = o, True
+    return out if swapped else None
+
+
+def _same_shapes(a, b) -> bool:
+    ta, tb = [], []
+    _map(a, lambda x, k="": ta.append(tuple(x.shape)) or x)
+    _map(b, lambda x, k="": tb.append(tuple(x.shape)) or x)
+    return ta == tb
 
 
 # --------------------------------------------------------------------------- data
@@ -254,8 +316,9 @@ def _encoder_calls(m, tok, n: int, seed: int) -> list:
 
 # --------------------------------------------------------------------------- training
 def _train(
-    name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None
-) -> dict:
+    name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None,
+    contrast: float = 3.0,
+) -> dict:  # fmt: skip
     s_mod.train()
     s_mod.requires_grad_(True)
     opt = torch.optim.AdamW(
@@ -270,35 +333,59 @@ def _train(
     from transformers import PreTrainedModel
 
     hidden = isinstance(s_mod, PreTrainedModel)  # its hidden states: the kept layers compared too
-    for i in range(steps):
-        args, kwargs = calls[i % len(calls)]
+    lm = "CausalLM" in type(s_mod).__name__  # next-token KL: no contrast needed
+    c_first = c_last = None
+
+    def run(args, kwargs):
         if hidden and kwargs.get("return_dict", True) is not False:
             kwargs = {**kwargs, "output_hidden_states": True}
         with torch.no_grad():
             t_out = t_mod(*_map(args, to_t), **_map(kwargs, to_t))
-        s_out = s_mod(*_map(_map(args, cut), to_s), **_map(_map(kwargs, cut), to_s))
+        return t_out, s_mod(*_map(_map(args, cut), to_s), **_map(_map(kwargs, cut), to_s))
+
+    for i in range(steps):
+        args, kwargs = calls[i % len(calls)]
+        t_out, s_out = run(args, kwargs)
         loss, n = match_loss(t_out, s_out, W, leading, sels)
         if n == 0:
             return {"component": name, "skipped": "no comparable outputs"}
+        loss = loss / n
+        if contrast and not lm and len(calls) > 1:
+            j = (i * 7 + 1 + i // len(calls)) % len(calls)  # another call, varying with the epoch
+            j = j if j != i % len(calls) else (j + 1) % len(calls)
+            a2, k2 = calls[j]
+            swapped = _swap(kwargs, k2)  # a denoiser: the same latents and timestep, another prompt
+            if swapped is not None:
+                a2, k2 = args, swapped
+            if swapped is not None or _same_shapes((args, kwargs), (a2, k2)):
+                t2, s2 = run(a2, k2)
+                c, m = contrast_loss(t_out, s_out, t2, s2, W, leading, sels)
+                if m:
+                    c = c / m
+                    loss = loss + contrast * c
+                    cv = float(c.detach())
+                    c_first = cv if c_first is None else c_first
+                    c_last = cv if c_last is None else 0.9 * c_last + 0.1 * cv
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(s_mod.parameters(), 1.0)
         opt.step()
         sched.step()
-        v = float(loss.detach()) / n
+        v = float(loss.detach())
         first = v if first is None else first
         last = v if last is None else 0.9 * last + 0.1 * v
     s_mod.eval()
     s_mod.requires_grad_(False)
-    log_.info("L2: %s distilled: %d steps on %d calls, loss %.3g -> %.3g (%.0f s)", name or ".", steps, len(calls),
-              first, last, time.time() - t0)  # fmt: skip
+    log_.info("L2: %s distilled: %d steps on %d calls, loss %.3g -> %.3g, contrast %s (%.0f s)", name or ".",
+              steps, len(calls), first, last,
+              f"{c_first:.3g} -> {c_last:.3g}" if c_first is not None else "-", time.time() - t0)  # fmt: skip
     return {"component": name or ".", "steps": steps, "calls": len(calls), "loss_first": first, "loss_last": last,
-            "lr": lr}  # fmt: skip
+            "contrast_first": c_first, "contrast_last": c_last, "contrast": contrast, "lr": lr}  # fmt: skip
 
 
 def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: float = 3e-4,
            device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int = 32,
-           seed: int = 0, variant: str | None = None) -> list:  # fmt: skip
+           seed: int = 0, variant: str | None = None, contrast: float = 3.0) -> list:  # fmt: skip
     """Distil a double (already inherited, inherit.py) from the original in `source` in place."""
     import json
 
@@ -357,7 +444,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
         t_mod = teacher.modules[n]
         t_dtype = next(t_mod.parameters()).dtype
         out.append(_train(n, t_mod, student.modules[n], calls, W, steps, lr, device, t_dtype,
-                          (n or ".") in taps, log, layers.get(n or ".")))  # fmt: skip
+                          (n or ".") in taps, log, layers.get(n or "."), contrast))  # fmt: skip
     del teacher
     _save(student, plan, double_dir)
     log.info("L2: distilled in %.0f s", time.time() - t0)

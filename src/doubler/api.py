@@ -61,7 +61,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          statistics: bool = True, vocab: int | None = None, report: bool = True,
          run: bool = True, device: str | None = None, distil_steps: int = 300,
          distil_lr: float = 3e-4, distil_prompts: int = 32, teacher_dtype: str = "auto",
-         variant: str | None = None,
+         variant: str | None = None, distil_contrast: float = 3.0,
          offload: bool | str = False) -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
@@ -81,7 +81,8 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     device:     where L1 calibration and the report's measurements run the double
                 (default: CUDA when there is one); building is always on the CPU.
     distil_steps, distil_lr, distil_prompts: L2's distillation against the original (distil.py;
-                0 steps skips it); `variant` of the original's weight files (fp16...).
+                0 steps skips it); `variant` of the original's weight files (fp16...);
+                `distil_contrast`: weight of the loss on what prompts change (distil.contrast_loss).
                 `teacher_dtype` and `offload` load the original for it, as `collect` does.
     """
     if level == "L1" and stats is None:
@@ -134,7 +135,8 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
 
         spec = Spec.from_dict(st["spec"]) if st is not None else Spec()
         d_log = distil(out, source, spec, steps=distil_steps, lr=distil_lr, device=device, dtype=teacher_dtype,
-                       offload=offload, n_prompts=distil_prompts, seed=seed, variant=variant)  # fmt: skip
+                       offload=offload, n_prompts=distil_prompts, seed=seed, variant=variant,
+                       contrast=distil_contrast)  # fmt: skip
         replace_file(out / "_doubler" / "distillation.json", json.dumps(d_log, indent=1) + "\n")
     rep = None
     if report:

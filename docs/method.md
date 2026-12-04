@@ -330,6 +330,23 @@ loss saw, and FLUX.2's first L2 double ignored its prompt (prompt spread 0.002 o
 original's); against their own variance, which is tiny, they dominate as well. AdamW,
 learning rate 3e-4 with warm-up and cosine decay.
 
+**Prompt contrast.** What a prompt changes is a small part of a denoiser's output and of a text
+encoder's: the noise prediction can be matched to a relative error of 0.28 while that part is
+lost entirely, and then the double ignores its prompt (the second Kaggle run: SD 1.5, SDXL
+and FLUX.2 [klein] L2 doubles with prompt spreads of 0.02x, 0.00x and 0.00x of the
+original's). So each step also replays the call with another prompt's text conditioning on the
+same latents and timestep (a denoiser) or another prompt (a text encoder), and the loss adds,
+weighted 3 (`distil_contrast`), the error of the double's difference between the two outputs
+relative to the original's difference. On a synthetic SD 1.5 (its L2 double at 8 MB):
+
+| Distillation | Prompt agreement | Prompt spread | CFG response |
+|---|---|---|---|
+| no contrast, 80 steps | -0.12 | 0.06x | 0.18x |
+| contrast 1, 80 steps | 0.11 | 0.18x | 0.69x |
+| contrast 3, 80 steps | 0.22 | 0.19x | 0.73x |
+| contrast 1, 240 steps | 0.34 | 0.44x | 0.93x |
+| contrast 3, 240 steps | 0.45 | 0.47x | 0.97x |
+
 **First results** (a 4-layer Qwen3 trained on a small corpus here, its doubles with 2 layers):
 
 | Double | Perplexity on the behaviour sentences | Next token agrees with the original's |
@@ -349,7 +366,11 @@ stack, 300 steps): DINOv2-base's L2 double reproduces the similarity structure o
 at 0.95 (L1 0.35, L0 0.41); Qwen3 0.6B's reached perplexity 490 (original 14.9) and 15 %
 next-token agreement, and FLUX.2 [klein]'s ignored its prompt; SD 1.5, SDXL and CLIP stopped
 before distillation (a variant-only download, a list of texts too short). Those runs led to the
-layer choice from statistics, the loss above and no calibration (0.3.0.dev2).
+layer choice from statistics, the loss above and no calibration (0.3.0.dev2). With them (second
+run, 0.3.0.dev2): DINOv2 0.98; CLIP ViT-L/14 0.86 for pictures and 0.51 for texts (L1 0.67 and
+0.17); Qwen3 0.6B perplexity 211 and 26 % agreement (from 490 and 15 %); the three diffusion
+pipelines distilled to low errors (SD 1.5: text encoder 0.23, UNet 0.28) and still ignored their
+prompts, which led to the prompt contrast (0.3.0.dev3).
 
 Next: importance-based selection (block influence, `1 - cos(x_in, x_out)` of each block, is
 cheap to add to the statistics run; channels by activation magnitude) in place of evenly spaced

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0.dev3 (2026-12-05)
+
+- **Prompt contrast in distillation** (`distil.contrast_loss`, `make(distil_contrast=3.0)`):
+  every step also replays the call with another prompt's text conditioning (a denoiser: the
+  same latents and timestep) or another prompt (a text encoder), and the loss adds the error of
+  the double's difference between the two outputs relative to the original's. The second
+  Kaggle run's L2 doubles of SD 1.5, SDXL and FLUX.2 [klein] matched their originals' outputs
+  to relative errors of 0.23-0.39 and ignored their prompts (prompt spread 0.00-0.02x); on a
+  synthetic SD 1.5, prompt agreement goes from -0.12 to 0.45 and CFG response from 0.18x to
+  0.97x (contrast 3, 240 steps; docs/method.md, section 5b). Language models keep their KL.
+- Kaggle notebook: `L2_STEPS = 600` (each step now has two passes: FLUX.2 [klein]'s L2 double
+  takes about four times the 41 minutes of the last run; leave it out of `MODELS` if short).
+
 ## 0.3.0.dev2 (2026-12-04)
 
 After the first L2 run on real originals (Kaggle; docs/method.md, section 5b):

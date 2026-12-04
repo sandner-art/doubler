@@ -52,6 +52,40 @@ def test_distillation_loss_weighs_every_channel():
     assert _nmse(t, t) == 0
 
 
+def test_prompt_contrast():
+    """The contrast loss sees what the prompt changes and nothing else: a double that matches the
+    original's outputs up to a prompt-independent part scores 0; one that ignores the prompt
+    scores 1 (all of the difference missed)."""
+    from doubler.distil import Widths, _swap, contrast_loss
+
+    W = Widths()
+    torch.manual_seed(0)
+    base, d = torch.randn(2, 4, 8, 8), 0.05 * torch.randn(2, 4, 8, 8)
+    t1, t2 = base + d, base - d  # two prompts: a small difference on a large shared part
+    good, _ = contrast_loss(t1, t1 + 3, t2, t2 + 3, W)
+    deaf, _ = contrast_loss(t1, base, t2, base, W)
+    assert float(good) < 1e-9 and float(deaf) == pytest.approx(1.0)
+    # the swap keeps latents and timestep, takes the other call's text conditioning
+    a = {
+        "sample": torch.zeros(1),
+        "timestep": torch.tensor(5),
+        "encoder_hidden_states": torch.ones(2, 3, 4),
+        "added_cond_kwargs": {"text_embeds": torch.ones(2, 6), "time_ids": torch.ones(2, 6)},
+    }
+    b = {
+        "sample": torch.ones(1),
+        "timestep": torch.tensor(9),
+        "encoder_hidden_states": torch.zeros(2, 3, 4),
+        "added_cond_kwargs": {"text_embeds": torch.zeros(2, 6), "time_ids": torch.zeros(2, 6)},
+    }
+    s = _swap(a, b)
+    assert torch.equal(s["sample"], a["sample"]) and torch.equal(s["timestep"], a["timestep"])
+    assert torch.equal(s["encoder_hidden_states"], b["encoder_hidden_states"])
+    assert torch.equal(s["added_cond_kwargs"]["text_embeds"], b["added_cond_kwargs"]["text_embeds"])
+    assert torch.equal(s["added_cond_kwargs"]["time_ids"], a["added_cond_kwargs"]["time_ids"])
+    assert _swap({"input_ids": torch.ones(1, 3)}, {"input_ids": torch.zeros(1, 3)}) is None
+
+
 def test_width_rules():
     W = Widths()
     W.pairs |= {(768, 128), (3072, 512), (2048, 256)}
