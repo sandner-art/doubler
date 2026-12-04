@@ -255,7 +255,30 @@ Statistics took 8 s (CLIP) to 167 s (FLUX.2 with model offload), calibration 2 s
 scale); generation lengths (a calibrated logit scale gives the original's sampling
 temperature, but the EOS probability stays random).
 
-## 5b. L2: behaviour (planned)
+## 5b. Behaviour measures (implemented) and L2 (planned)
+
+What a model *does*, measured so that a 50 MB double and its 12 GB original are comparable
+(`doubler stats` collects it by default, `--no-behaviour` skips it; `calibrate/behaviour.py`):
+
+| Model | Measure | How |
+|---|---|---|
+| diffusion pipeline | settle | per step, distance of the latents to the last step's, divided by that distance after the first step (8 steps) |
+| | cfg | relative move of the final latents when guidance drops from the default to 1 |
+| | variety | mean distance between the final latents of three seeds of one prompt, relative to their norm |
+| | prompt | the same across prompts (one seed), divided by variety: how much the prompt matters |
+| | agreement | cosine between the original's and the double's *prompt effects*: each prompt's final latents, pooled to 8x8, minus their mean over the prompts. The prompts share a seed, so the initial noise, which random weights keep, cancels |
+| language model | perplexity | per-token NLL of four fixed sentences |
+| | agreement | share of positions where the next-token argmax matches the original's |
+| | length | tokens until EOS of greedy answers to the prompts (chat template, 32 at most) |
+| encoder | similarity | correlation between the original's and the double's cosine matrices of the outputs for 8 texts and/or 8 pictures |
+
+The report shows them for every double whose statistics include a behaviour run: as INFO for
+L0 and L1 (random weights: the baseline L2 has to beat), PASS / WARN / FAIL for L2. On a
+synthetic FLUX.1 original, an L1 double's prompt agreement is -0.01 (random), while its CFG
+response (1.12x), seed spread (1.06x) and prompt spread (0.93x) are close to the original's:
+those follow from the scales L1 calibrates, agreement does not.
+
+### L2 (planned)
 
 - importance-based pruning of heads, channels and blocks (Minitron for language models;
   block removal as in BK-SDM for UNets, and Freepik's FLUX.1 Lite for MMDiT blocks);

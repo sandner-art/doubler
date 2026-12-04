@@ -96,6 +96,12 @@ can overflow; doubler marks inf/nan blocks and does not calibrate to them).
 | **L1 statistics** | random, calibrated | L0 + per-block activation scale, output scale (logit temperature), latent mean/std | **implemented** |
 | **L2 behaviour** | pruned + distilled from the original | L1 + rough behaviour (prompt following, settling, CFG response) | planned |
 
+Behaviour is already measured: `doubler stats` records how the original settles, responds to
+CFG, spreads over seeds and prompts (diffusion), its perplexity and answer lengths (language
+models) or the similarity structure of its outputs (encoders), and every report compares the
+double with it. L0/L1 doubles show the baseline that L2 has to beat
+([docs/method.md](docs/method.md#5b-behaviour-measures-implemented-and-l2-planned)).
+
 How each level is built and measured: [docs/method.md](docs/method.md).
 
 ## What an L0 double keeps

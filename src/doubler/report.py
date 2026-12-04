@@ -575,7 +575,9 @@ class Report:
         teacher = load(stats_file)
         try:
             t0 = time.time()
-            student = collect(self.path, Spec.from_dict(teacher["spec"]), device=self.device)
+            student = collect(self.path, Spec.from_dict(teacher["spec"]), device=self.device,
+                              behaviour="behaviour" in teacher)  # fmt: skip
+            self._behaviour = (teacher.get("behaviour"), student.get("behaviour"))
             log.info(
                 "report: measured against the original's statistics (%.0f s)", time.time() - t0
             )
@@ -622,14 +624,76 @@ class Report:
 
     def check_behaviour(self) -> None:
         lvl = self.plan["level"]
-        self.add("behaviour", "behaviour", SKIP,
-                 f"{lvl} doubles have random weights: no prompt following, settling or CFG response (L2)")  # fmt: skip
-        if any(
-            "CausalLM" in c["class"] or "ConditionalGeneration" in c["class"]
-            for c in self.plan["components"].values()
-        ):
-            self.add("behaviour", "generation.length", INFO,
-                     "random language models stop at once or never; generation_config.json kept verbatim")  # fmt: skip
+        t_b, s_b = getattr(self, "_behaviour", (None, None))
+        if t_b is None or s_b is None:
+            why = (
+                "the original's statistics have no behaviour run (doubler stats, without --no-behaviour)"
+                if (self.path / META_DIR / "stats.json").is_file()
+                else "needs the original's statistics"
+            )
+            self.add("behaviour", "behaviour", SKIP, f"{why}; {lvl} doubles have random weights: no prompt "
+                     "following, settling or CFG response (L2)")  # fmt: skip
+            if any("CausalLM" in c["class"] or "ConditionalGeneration" in c["class"]
+                   for c in self.plan["components"].values()):  # fmt: skip
+                self.add("behaviour", "generation.length", INFO,
+                         "random language models stop at once or never; generation_config.json kept verbatim")  # fmt: skip
+        else:
+            self._behaviour_checks(lvl, t_b, s_b)
+
+    def _behaviour_checks(self, lvl: str, t_b: dict, s_b: dict) -> None:
+        """L0/L1 keep no learned behaviour: their numbers are INFO, the baseline L2 must beat."""
+        from .calibrate.behaviour import compare_behaviour
+
+        l2 = lvl == "L2"
+        base = "" if l2 else f"; {lvl}: random weights, a baseline for L2"
+        vocab = bool((self.plan.get("wiring") or {}).get("vocab"))
+
+        def judge(ok: bool, near: bool) -> str:
+            return INFO if not l2 else (PASS if ok else (WARN if near else FAIL))
+
+        for comp, r in compare_behaviour(t_b, s_b).items():
+            if "agreement" in r:
+                a = r["agreement"]
+                self.add("behaviour", "behaviour.agreement", judge(a >= 0.5, a >= 0.2),
+                         f"what each prompt changes in the final latents (8x8) agrees with the original: cosine {a:.2f}"
+                         + base, comp)  # fmt: skip
+            if "settle" in r:
+                st = r["settle"]
+                curve = lambda c: " ".join(f"{v:.2f}" for v in c)  # noqa: E731
+                self.add("behaviour", "behaviour.settle", judge(st["max_diff"] <= 0.15, st["max_diff"] <= 0.3),
+                         f"distance to the final latents per step: {curve(st['double'])} "
+                         f"(original {curve(st['original'])})" + base, comp)  # fmt: skip
+            for k, what in (("cfg", "guidance 1 moves the final latents"), ("variety", "seeds spread"),
+                            ("prompt", "prompts spread, relative to seeds")):  # fmt: skip
+                if k in r:
+                    x = r[k]
+                    self.add("behaviour", f"behaviour.{k}", judge(abs(x["log2"]) <= 0.5, abs(x["log2"]) <= 1),
+                             f"{what}: {x['double']:.3g} (original {x['original']:.3g}, "
+                             f"{2 ** x['log2']:.2f}x)" + base, comp)  # fmt: skip
+            if "nll" in r:
+                n = r["nll"]
+                note = "; tokens differ (vocabulary map): not comparable" if vocab else ""
+                self.add("behaviour", "behaviour.perplexity",
+                         INFO if vocab else judge(n["double"] - n["original"] <= 0.5, n["double"] - n["original"] <= 1.5),
+                         f"perplexity {math.exp(min(n['double'], 50)):.3g} (original {math.exp(n['original']):.3g})"
+                         + note + base, comp)  # fmt: skip
+            if "top1" in r and not vocab:
+                a = r["top1"]
+                self.add("behaviour", "behaviour.agreement", judge(a >= 0.5, a >= 0.25),
+                         f"next token agrees with the original's on {a:.0%} of positions" + base, comp)  # fmt: skip
+            if "length" in r:
+                ln = r["length"]
+                mx = ln["max_new"]
+                show = lambda v, mx=mx: ", ".join("-" if x > mx else str(x) for x in v)  # noqa: E731
+                self.add("behaviour", "generation.length", INFO,
+                         f"greedy answers stop after {show(ln['double'])} tokens (original {show(ln['original'])}; "
+                         f"- = not within {mx})" + base, comp)  # fmt: skip
+            for k in ("texts", "images"):
+                if k in r:
+                    c = r[k]
+                    self.add("behaviour", "behaviour.similarity", judge(c >= 0.7, c >= 0.4),
+                             f"similarity of the outputs for 8 {k} correlates with the original's: {c:.2f}"
+                             + base, comp)  # fmt: skip
 
     def check_licence(self) -> None:
         lic = self.doc.get("licence") or {}

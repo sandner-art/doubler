@@ -173,7 +173,9 @@ def _vision_only(m) -> bool:
 # --------------------------------------------------------------------------- collect
 def collect(source, spec: Spec | None = None, dtype: str | None = None, device: str = "cpu",
             offload: bool | str = False, token=None, revision=None, target: Target | None = None,
-            variant: str | None = None) -> dict:  # fmt: skip
+            variant: str | None = None, behaviour: bool = False) -> dict:  # fmt: skip
+    """Statistics of a model with weights; with `behaviour`, also what it does
+    (calibrate/behaviour.py): the measures an L2 double is judged by."""
     spec = spec or Spec()
     t0 = time.time()
     t = target or Target(source, dtype, device, offload, token, revision, variant)
@@ -206,13 +208,22 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
     mark_nonfinite(comps)
     from ..build import licence_of
 
+    taken = "statistics only: per-block activation RMS and max |x|, output scales, latent mean/std"
+    extra = {}
+    if behaviour:
+        from .behaviour import collect_behaviour
+
+        extra["behaviour"] = collect_behaviour(t, spec)
+        taken += ("; behaviour: settling, CFG response, seed and prompt spread, final latents pooled "
+                  "to 8x8, next-token ids, answer lengths, similarity of outputs")  # fmt: skip
     return {
         "doubler": __version__, "kind": "doubler-stats", "source": t.source,
         "revision": t.snap.revision, "dtype": str(t.dtype).replace("torch.", ""), "device": str(t.device),
         "spec": spec.to_dict(), "licence": licence_of(t.snap),
-        "taken": "statistics only: per-block activation RMS and max |x|, output scales, latent mean/std",
+        "taken": taken,
         "variant": variant,
         "components": comps,
+        **extra,
     }  # fmt: skip
 
 

@@ -31,6 +31,7 @@ class Spec:
     steps: int = 4
     seed: int = 0
     images: int = 4
+    behaviour_steps: int = 8  # the behaviour run (settling needs more than the 4 above)
     extra: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:

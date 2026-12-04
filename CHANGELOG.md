@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0.dev5 (2026-12-04)
+
+- **Behaviour measures** (`calibrate/behaviour.py`; docs/method.md, section 5b): what an
+  original does, comparable with any double. Diffusion: settling per step, CFG response, seed
+  and prompt spread, agreement of the prompt effects on the final latents (the shared seed's
+  noise cancels); language models: perplexity, next-token agreement, answer lengths; encoders:
+  similarity structure of their outputs. `doubler stats` collects them (`--no-behaviour` to
+  skip), the report measures the double the same way: INFO for L0/L1 (the baseline), judged
+  for L2. `Spec.behaviour_steps` (8).
+- Kaggle notebook: `BEHAVIOUR = True`; statistics without a behaviour run are collected again;
+  behaviour lines are printed and listed in summary.md.
+
 ## 0.2.0.dev4 (2026-12-04)
 
 - **Results on six real originals** (docs/method.md, section 5; README): statistics of SD 1.5,

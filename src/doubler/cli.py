@@ -61,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     )  # fmt: skip
     st.add_argument("--size", type=int, default=256, help="image size of the calibration runs")
     st.add_argument("--steps", type=int, default=4)
+    st.add_argument("--no-behaviour", action="store_true",
+                    help="activation statistics only; without the behaviour run (L2's measures)")  # fmt: skip
     st.add_argument("--variant", help="weight variant, e.g. fp16 (as in GRADIENT's catalog)")
     st.add_argument("--revision")
     st.add_argument("--token")
@@ -127,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
 
         st_ = collect(a.source, Spec(size=a.size, steps=a.steps), dtype=a.dtype, device=a.device,
                       offload=False if a.offload == "none" else a.offload, token=a.token, revision=a.revision,
-                      variant=a.variant)  # fmt: skip
+                      variant=a.variant, behaviour=not a.no_behaviour)  # fmt: skip
         print(save(st_, a.out))
         return 0
     if a.cmd == "fetch":
