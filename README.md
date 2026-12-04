@@ -80,8 +80,11 @@ doubler report klein-l0 --stats klein.stats.json       # how far an L0 double is
 
 The statistics are a few kB of numbers; the double is calibrated from them anywhere, without the
 weights. Every block's output RMS, every component's output scale and the VAE's latent mean/std
-then match the original's (within a few % on synthetic originals; see
-[docs/method.md](docs/method.md#5-l1-statistics-implemented)), and the report measures it.
+then match the original's, and the report measures it. On six real originals (SD 1.5, SDXL,
+FLUX.2 [klein] 4B, CLIP ViT-L/14, DINOv2, Qwen3 0.6B; statistics on a Kaggle T4) every L1 double
+of 50 MB or less passes every check, with block RMS within 1.03× of the original's (Qwen3 2.39×,
+FLUX.2's text encoder 1.62×) where L0 doubles are 4× to 500× off; see
+[docs/method.md](docs/method.md#5-l1-statistics-implemented).
 Statistics are best taken in float32 (T4 and P100 GPUs have no native bf16, and an fp16 run
 can overflow; doubler marks inf/nan blocks and does not calibrate to them).
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "doubler"
-version = "0.2.0.dev3"
+version = "0.2.0.dev4"
 description = "Small, measured doubles of diffusion and language models: same code paths, same layouts, a fidelity report."
 authors = [{ name = "Daniel Sandner", email = "news@sandner.art" }]
 license = "Apache-2.0"
@@ -45,9 +45,9 @@ packages = ["src/doubler"]
 testpaths = ["tests"]
 markers = [
     "hub: reads configs (never weights) from the Hugging Face Hub",
-    "slow: runs whole pipelines",
+    "slow: L1 doubles of whole pipelines against real statistics (minutes each on a CPU)",
 ]
-addopts = "-m 'not hub'"
+addopts = "-m 'not hub and not slow'"
 
 [tool.ruff]
 line-length = 100

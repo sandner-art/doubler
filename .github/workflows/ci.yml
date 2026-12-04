@@ -47,6 +47,21 @@ jobs:
           pip install -e ".[dev]"
       - run: pytest -q -m hub
 
+  real-stats:
+    # L1 doubles of whole pipelines against the real originals' statistics (minutes each)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+      - run: pytest -q -m slow
+
   gradient:
     # GRADIENT's own test suite with L0 doubles in place of its tiny models.
     # Informational until GRADIENT's layout-specific tests are adapted (docs/gradient-compat.md).

@@ -147,3 +147,25 @@ def test_wiring_is_rechecked_from_the_double(built, tmp_path):
     rep = write_report(copy, run=False)
     bad = [c for c in rep["checks"] if c["id"] == "wiring" and c["status"] == "fail"]
     assert bad and "cross_attention_dim" in bad[0]["detail"]
+
+
+def test_load_dtype_follows_the_originals_config(tmp_path):
+    """SDXL's text encoders: float32 weights under a config.json that says float16. With
+    dtype="auto" transformers follows the config, for the original as for the double: no warning."""
+    import json
+
+    import torch
+    import transformers as T
+
+    from doubler import make
+
+    src = tmp_path / "orig"
+    cfg = T.CLIPTextConfig(hidden_size=64, intermediate_size=128, num_attention_heads=2,
+                           num_hidden_layers=2, vocab_size=1000)  # fmt: skip
+    T.CLIPTextModel(cfg).to(torch.float32).save_pretrained(src)
+    c = json.loads((src / "config.json").read_text())
+    c["torch_dtype"] = c["dtype"] = "float16"
+    (src / "config.json").write_text(json.dumps(c))
+    d = make(src, budget="1MB", out=tmp_path / "d")
+    load = next(c for c in d.report["checks"] if c["id"] == "load")
+    assert load["status"] == "pass" and "as the original" in load["detail"], load

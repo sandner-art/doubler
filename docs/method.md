@@ -222,7 +222,34 @@ called through `get_*_features`). Modular pipelines (FLUX.3) run from the double
 through `doubler.modular`, which loads the components locally instead of from the index's Hub
 repos.
 
-The real check is the same comparison against real originals' statistics (`notebooks/doubler_kaggle.ipynb`, models by GRADIENT catalog id).
+**Validation on real originals** (2026-12-04). The same comparison against statistics of the
+real models, collected with `notebooks/doubler_kaggle.ipynb` on a Kaggle Tesla T4 (4 prompts x
+4 steps at 256 px; doubler 0.2.0.dev3). Doubles of 50 MB at most, built from the Hub configs;
+worst block and output as the ratio double / original (1.00× = equal):
+
+| Original | Size of the double | Component | L0 worst block | L1 worst block | L0 output | L1 output |
+|---|---|---|---|---|---|---|
+| SD 1.5 | 39.1 MB | text encoder (2 blocks) | 8.47× | 1.00× | 0.97× | 1.00× |
+|  |  | UNet (9 blocks) | 16.98× | 1.01× | 0.45× | 1.00× |
+|  |  | VAE latents (std) | 46.78× | 1.00× | – | – |
+| CLIP ViT-L/14 | 29.1 MB | model (4 blocks) | 22.03× | 1.00× | – | – |
+| DINOv2 base | 29.2 MB | model (2 blocks) | 4.17× | 1.00× | 0.55× | 1.00× |
+| Qwen3 0.6B | 39.9 MB | model (2 blocks) | 1138.72× | 2.39× | 0.08× | 1.00× |
+| SDXL base | 48.6 MB | text encoder (2 blocks) | 9.39× | 1.00× | 0.98× | 1.00× |
+|  |  | text encoder 2 (2 blocks) | 1.15× | 1.00× | 0.95× | 1.00× |
+|  |  | UNet (7 blocks) | 22.37× | 1.02× | 0.56× | 1.00× |
+|  |  | VAE latents (std) | 57.80× | 1.00× | – | – |
+| FLUX.2 [klein] 4B | 35.0 MB | text encoder (27 blocks) | 211.11× | 1.62× | 0.05× | 1.00× |
+|  |  | transformer (6 blocks) | 504.35× | 1.03× | 0.48× | 1.00× |
+|  |  | VAE latents (std) | 15.07× | 1.00× | – | – |
+
+Every L1 double passes every check. The one warning is Qwen3 (2.39×): its residual stream
+jumps about 160× at the third of 28 blocks (max |x| ≈ 7,200), and two blocks at
+depth fractions 1/2 and 1 cannot place a jump that sits at 3/28; FLUX.2's text encoder (Qwen3
+4B) shows the same profile, at 1.62× with 27 blocks kept for the pipeline's read layers.
+Statistics took 8 s (CLIP) to 167 s (FLUX.2 with model offload), calibration 2 s (encoders) to
+140 s (SD 1.5: two UNet rounds of 16 calls). The statistics are in `tests/fixtures/real-stats`;
+`tests/test_real_stats.py` repeats these doubles from the configs-only fixtures offline.
 
 **Not kept by L1.** Anything learned (L2); the distribution *within* a block (only its output
 scale); generation lengths (a calibrated logit scale gives the original's sampling

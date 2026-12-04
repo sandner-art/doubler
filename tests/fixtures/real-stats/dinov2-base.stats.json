@@ -1,0 +1,121 @@
+{
+ "doubler": "0.2.0.dev3",
+ "kind": "doubler-stats",
+ "source": "facebook/dinov2-base",
+ "revision": null,
+ "dtype": "float32",
+ "device": "cuda",
+ "spec": {
+  "prompts": [
+   "a lighthouse on a rocky coast at sunset, dramatic clouds",
+   "portrait photo of an old fisherman, natural light, 85mm",
+   "a bowl of ramen on a wooden table, top-down view",
+   "an isometric illustration of a tiny city with trains"
+  ],
+  "size": 256,
+  "steps": 4,
+  "seed": 0,
+  "images": 4,
+  "extra": {}
+ },
+ "licence": {
+  "license": "apache-2.0"
+ },
+ "taken": "statistics only: per-block activation RMS and max |x|, output scales, latent mean/std",
+ "variant": null,
+ "components": {
+  ".": {
+   "class": "Dinov2Model",
+   "stacks": {
+    "encoder.layer": {
+     "n": 12,
+     "in": {
+      "x": {
+       "rms": 0.08291515707969666,
+       "max": 1.4673447608947754
+      }
+     },
+     "blocks": [
+      {
+       "x": {
+        "rms": 0.04474421590566635,
+        "max": 1.4897546768188477
+       }
+      },
+      {
+       "x": {
+        "rms": 0.0329546220600605,
+        "max": 1.0257002115249634
+       }
+      },
+      {
+       "x": {
+        "rms": 0.036664023995399475,
+        "max": 1.4233123064041138
+       }
+      },
+      {
+       "x": {
+        "rms": 0.04538062959909439,
+        "max": 1.7103043794631958
+       }
+      },
+      {
+       "x": {
+        "rms": 0.06156248599290848,
+        "max": 3.9199047088623047
+       }
+      },
+      {
+       "x": {
+        "rms": 0.09569249302148819,
+        "max": 2.5394318103790283
+       }
+      },
+      {
+       "x": {
+        "rms": 0.14170241355895996,
+        "max": 5.5528154373168945
+       }
+      },
+      {
+       "x": {
+        "rms": 0.21083566546440125,
+        "max": 7.442903518676758
+       }
+      },
+      {
+       "x": {
+        "rms": 0.850320041179657,
+        "max": 353.1036071777344
+       }
+      },
+      {
+       "x": {
+        "rms": 1.020384669303894,
+        "max": 389.500244140625
+       }
+      },
+      {
+       "x": {
+        "rms": 1.2920528650283813,
+        "max": 429.82452392578125
+       }
+      },
+      {
+       "x": {
+        "rms": 1.692834496498108,
+        "max": 37.20550537109375
+       }
+      }
+     ],
+     "order": 0
+    }
+   },
+   "output": {
+    "scale": 1.8282724618911743,
+    "calls": 1
+   }
+  }
+ }
+}

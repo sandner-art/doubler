@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0.dev4 (2026-12-04)
+
+- **Results on six real originals** (docs/method.md, section 5; README): statistics of SD 1.5,
+  SDXL, FLUX.2 [klein] 4B, CLIP ViT-L/14, DINOv2 and Qwen3 0.6B on a Kaggle T4; every L1 double
+  (29 to 49 MB) passes every check, block RMS within 1.03x of the original's except Qwen3 (2.39x)
+  and FLUX.2's text encoder (1.62x), where L0 is 4x to 500x off.
+- Those statistics are fixtures (`tests/fixtures/real-stats`, numbers only), and
+  `tests/test_real_stats.py` makes L1 doubles of the configs-only fixtures against them: the
+  three encoders in the offline job, the three pipelines (minutes each on a CPU) under the
+  `slow` marker in a CI job of their own.
+- The `load` check expects the dtype the original itself loads as: transformers' `dtype="auto"`
+  follows config.json before the weights (SDXL's text encoders say float16 over float32 files),
+  so their doubles no longer warn.
+- Kaggle notebook: a download link for the zip in the last cell.
+
 ## 0.2.0.dev3 (2026-12-04)
 
 - Fix: L1 on the GPU stopped at the VAE fit (`Expected all tensors to be on the same device`):

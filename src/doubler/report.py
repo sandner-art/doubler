@@ -131,7 +131,24 @@ class Report:
                 orig_dt = _dominant(cp.get("original_dtypes"))
                 note = f"loads as {comp.class_name}; weights {'/'.join(dts)}"
                 status = PASS
-                if orig_dt and torch_dtype_name(orig_dt) not in dts:
+                # transformers' dtype="auto" follows config.json before the weights: SDXL's text
+                # encoders say float16 over float32 files, and the original loads as float16 too
+                cfg = comp.config or {}
+                asked = None if comp.library == "diffusers" else next(
+                    (v for k in ("dtype", "torch_dtype")
+                     for v in (cfg.get(k), (cfg.get("text_config") or {}).get(k))
+                     if isinstance(v, str) and v != "auto"), None)  # fmt: skip
+                if asked and orig_dt and torch_dtype_name(asked) != torch_dtype_name(orig_dt):
+                    want = torch_dtype_name(asked)
+                    if want in dts:
+                        note += (f" (as the original: its config.json asks {want}, its weights are "
+                                 f"{torch_dtype_name(orig_dt)})")  # fmt: skip
+                    else:
+                        status, note = (
+                            WARN,
+                            note + f" (the original loads as {want}: its config.json)",
+                        )
+                elif orig_dt and torch_dtype_name(orig_dt) not in dts:
                     status, note = WARN, note + f" (original {torch_dtype_name(orig_dt)})"
                 elif not orig_dt:
                     note += f" (dtype from {cp['dtype_source']})"
