@@ -285,8 +285,11 @@ those follow from the scales L1 calibrates, agreement does not.
 **1. Inheritance** (`inherit.py`). The planner keeps head sizes at L2 (`r = 0`), so RoPE and
 attention scaling stay whole, and every parameter of the double is a slice of the original's:
 
-- *depth*: the double's layer `j` is the original's layer `sel[j]`, evenly spaced with the
-  first and last layer kept (`[0, 27]` for 2 of 28); stacks a pipeline reads by index keep their
+- *depth*: the double's layer `j` is the original's layer `sel[j]`: the first and the last,
+  then the layers that change the residual stream's RMS more than 2x in the original's
+  statistics (each block's `|log2(rms_out / rms_in)|`), then evenly spaced ones. Qwen3 0.6B's
+  third layer multiplies the stream's RMS by 160 (its massive activation): 4 of its 28 layers
+  are `[0, 2, 14, 27]`, not `[0, 9, 18, 27]`. Stacks a pipeline reads by index keep their
   leading layers; a UNet block's single resnet is its first (the one that changes channels);
 - *width*: a dimension of original size `n` and double size `n'` keeps `{s·w + j : s < n/w,
   j < w'}` for the width pair `(w, w')` of a config field it is made of. This one rule covers a
@@ -302,9 +305,13 @@ attention scaling stay whole, and every parameter of the double is a slice of th
 An L2 double planned at the original's own size is the original, bit for bit (a test, for a
 language model and a UNet).
 
-**2. Calibration** to the original's activation statistics, as L1, when `stats` are given.
+Of L1's calibration only the VAE's part follows (latent affine, decoder scale: latent channels
+are not cut, so the original's latent statistics still apply); the blocks keep their inherited
+scales, since L1's factors match full-width statistics, which a subset of channels does not
+have (on Qwen3 they made the double worse). The report shows an L2 double's
+activation and output scales, as warnings at most; its verdict is behaviour.
 
-**3. Distillation** (`distil.py`, `distil_steps`, 300 by default). The original runs on inputs
+**2. Distillation** (`distil.py`, `distil_steps`, 300 by default). The original runs on inputs
 it produces itself; each component of the double learns its counterpart's outputs:
 
 - pipelines: the original generates images for 32 prompts (8 steps), every call each component
@@ -315,8 +322,13 @@ it produces itself; each component of the double learns its counterpart's output
 - encoders: procedural pictures (shifted, flipped, recoloured) and prompts.
 
 The loss sums, over output tensors and the hidden states of the kept layers (the double's
-layer `j` against the original's `sel[j]`, on the kept channels), the MSE divided by the
-original's variance (KL for logits). AdamW, learning rate 3e-4 with warm-up and cosine decay.
+layer `j` against the original's `sel[j]`, on the kept channels), the squared error relative to
+each channel's mean square in the original (floored at 1 % of the median channel's; KL for
+logits). Language models' residual streams carry a few huge, nearly constant channels (max
+|x| ~ 16,000 in Qwen3 4B, FLUX.2's text encoder): against one global variance they were all the
+loss saw, and FLUX.2's first L2 double ignored its prompt (prompt spread 0.002 of the
+original's); against their own variance, which is tiny, they dominate as well. AdamW,
+learning rate 3e-4 with warm-up and cosine decay.
 
 **First results** (a 4-layer Qwen3 trained on a small corpus here, its doubles with 2 layers):
 
@@ -327,8 +339,17 @@ original's variance (KL for logits). AdamW, learning rate 3e-4 with warm-up and 
 | L2, inherited, no distillation | 14.9 | 44 % |
 | L2, inherited + 150 distillation steps | 4.72 | 80 % |
 
-On real originals: the Kaggle notebook makes an L2 double of each model (`MAKE_L2`,
-`L2_BUDGET`, 300 MB by default) while its weights are downloaded.
+With 0.3.0.dev2's layer choice, loss and no calibration, the same kind of double of a
+smaller trained Qwen3 (original perplexity 10.5) reaches 48.9 inherited and 19.2 after 150
+steps (25 % and 52 % agreement), as with 0.3.0.dev1 (54.8 and 18.3): that model has no massive
+activations or huge channels for the changes to matter.
+
+**On real originals** (Kaggle T4, 2026-12-04, doubler 0.3.0.dev1; 300 MB, 4 layers per
+stack, 300 steps): DINOv2-base's L2 double reproduces the similarity structure of its outputs
+at 0.95 (L1 0.35, L0 0.41); Qwen3 0.6B's reached perplexity 490 (original 14.9) and 15 %
+next-token agreement, and FLUX.2 [klein]'s ignored its prompt; SD 1.5, SDXL and CLIP stopped
+before distillation (a variant-only download, a list of texts too short). Those runs led to the
+layer choice from statistics, the loss above and no calibration (0.3.0.dev2).
 
 Next: importance-based selection (block influence, `1 - cos(x_in, x_out)` of each block, is
 cheap to add to the statistics run; channels by activation magnitude) in place of evenly spaced

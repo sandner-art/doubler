@@ -622,6 +622,17 @@ class Report:
                          f"{r['latent_mean_err']:.2f} std of the original's per channel; reconstruction "
                          f"scale {2 ** r['decode_log2']:.2f}x", comp)  # fmt: skip
 
+    def l2_scales(self) -> None:
+        """An L2 double keeps a subset of the original's channels and layers, with their own
+        scales: activation and output scales measured against full-width statistics inform, but
+        its verdict is behaviour. A failing scale is a warning there."""
+        if self.plan["level"] != "L2":
+            return
+        for c in self.checks:
+            if c.id in ("activation.scale", "output.scale") and c.status == FAIL:
+                c.status = WARN
+                c.detail += "; L2: a subset of the original's channels, judged by behaviour"
+
     def check_behaviour(self) -> None:
         lvl = self.plan["level"]
         t_b, s_b = getattr(self, "_behaviour", (None, None))
@@ -751,6 +762,7 @@ def write_report(path: str | Path, snap: Snapshot | None = None, run: bool = Tru
     rep.check_schedulers()
     rep.check_statistics(loaded, snap)
     rep.check_numerics()
+    rep.l2_scales()
     rep.check_behaviour()
     rep.check_licence()
     d = rep.to_dict()

@@ -216,10 +216,13 @@ def fit_vae(vae, spec: Spec, teacher: dict, log: list) -> None:
 
 # --------------------------------------------------------------------------- whole doubles
 def calibrate(
-    double_dir, stats: dict, log_to: list | None = None, device: str | None = None
-) -> list:
+    double_dir, stats: dict, log_to: list | None = None, device: str | None = None,
+    vae_only: bool = False,
+) -> list:  # fmt: skip
     """Calibrate a built double in place against `stats`; returns the log of fitted factors.
-    `device`: where to run the double while fitting (default: CUDA when there is one)."""
+    `device`: where to run the double while fitting (default: CUDA when there is one).
+    `vae_only`: only the VAE's latent affine and decoder scale (L2: latent channels are not cut,
+    so the original's latent statistics still apply; the blocks keep their inherited scales)."""
     double_dir = Path(double_dir)
     plan = json.loads((double_dir / "_doubler" / "plan.json").read_text())["plan"]
     spec = Spec.from_dict(stats["spec"])
@@ -228,7 +231,7 @@ def calibrate(
     tgt = Target(double_dir, dtype="float32", device=device)
     log: list = log_to if log_to is not None else []
     teachers = stats["components"]
-    for name, module in tgt.driven().items():
+    for name, module in ({} if vae_only else tgt.driven()).items():
         key = name or "."
         if key not in teachers:
             log.append({"component": key, "skipped": "no statistics"})

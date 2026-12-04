@@ -115,8 +115,27 @@ def _restrict(t: torch.Tensor, s: torch.Tensor, W: Widths) -> torch.Tensor | Non
     return t
 
 
-def match_loss(t_out, s_out, W: Widths, leading: bool = False) -> tuple[torch.Tensor, int]:
-    """Sum over output tensors (and kept hidden states) of MSE / Var(original), or KL for logits."""
+def _nmse(s: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    """Squared error relative to each channel's mean square in the original (channel: dim 1 of
+    feature maps, the last dim otherwise), floored at 1 % of the median channel's. Language
+    models' residual streams carry a few huge, nearly constant channels (max |x| ~ 16,000 in
+    Qwen3); against one global variance they are all the loss sees and the small,
+    prompt-dependent channels are lost (FLUX.2's first L2 double ignored its prompt); against
+    their own variance, which is tiny, they dominate too. Relative to their size, a 1 % error is
+    a 1 % error in every channel."""
+    if t.ndim < 2:
+        return F.mse_loss(s, t) / (t.pow(2).mean() + 1e-8)
+    c = 1 if t.ndim == 4 else t.ndim - 1
+    dims = [d for d in range(t.ndim) if d != c]
+    ms = t.pow(2).mean(dim=dims, keepdim=True)
+    floor = 0.01 * float(ms.flatten().median()) + 1e-8
+    return ((s - t) ** 2 / ms.clamp_min(floor)).mean()
+
+
+def match_loss(t_out, s_out, W: Widths, leading: bool = False,
+               sels: list | None = None) -> tuple[torch.Tensor, int]:  # fmt: skip
+    """Sum over output tensors (and kept hidden states) of the per-channel normalised MSE, or KL
+    for logits. `sels`: the layers inheritance kept, to pair the double's hidden states with."""
     T, S = _outputs(t_out), _outputs(s_out)
     total, n = None, 0
     for k, s in S.items():
@@ -129,11 +148,13 @@ def match_loss(t_out, s_out, W: Widths, leading: bool = False) -> tuple[torch.Te
             t = [x for x in t if torch.is_tensor(x)]
             if not s or not t:
                 continue
-            idx = (
-                [0] + [j + 1 for j in select(len(t) - 1, len(s) - 1, leading)]
-                if len(t) != len(s)
-                else range(len(t))
-            )
+            if len(t) == len(s):
+                idx = range(len(t))
+            else:
+                sel = next(
+                    (x for x in sels or [] if len(x) == len(s) - 1 and max(x) < len(t) - 1), None
+                )
+                idx = [0] + [j + 1 for j in (sel or select(len(t) - 1, len(s) - 1, leading))]
             pairs = [(t[i], x) for i, x in zip(idx, s, strict=False)]
         elif torch.is_tensor(s) and torch.is_tensor(t):
             pairs = [(t, s)]
@@ -145,8 +166,7 @@ def match_loss(t_out, s_out, W: Widths, leading: bool = False) -> tuple[torch.Te
                 tt = _restrict(tt, ss, W)
                 if tt is None or not tt.is_floating_point():
                     continue
-                tt = tt.float()
-                loss = F.mse_loss(ss.float(), tt) / (tt.var() + 1e-6)
+                loss = _nmse(ss.float(), tt.float())
             total = loss if total is None else total + loss
             n += 1
     return (total if total is not None else torch.zeros(())), n
@@ -208,6 +228,7 @@ def _encoder_calls(m, tok, n: int, seed: int) -> list:
     vis = getattr(m.config, "vision_config", None) or m.config
     size = getattr(vis, "image_size", 224)
     size = size[0] if isinstance(size, list | tuple) else size
+    size = min(size, 224)  # DINOv2's config says 518; its position table interpolates
     base = pictures(size)
     texts = prompts(8 * n)
     for b in range(n):
@@ -224,14 +245,17 @@ def _encoder_calls(m, tok, n: int, seed: int) -> list:
             )
             kw["pixel_values"] = px
         if tok is not None and not _vision_only(m):
-            enc = tok(texts[8 * b : 8 * b + 8], padding=True, truncation=True, return_tensors="pt")
+            enc = tok([texts[(8 * b + i) % len(texts)] for i in range(8)], padding=True,
+                      truncation=True, return_tensors="pt")  # fmt: skip
             kw["input_ids"], kw["attention_mask"] = enc["input_ids"], enc["attention_mask"]
         calls.append(((), kw))
     return calls
 
 
 # --------------------------------------------------------------------------- training
-def _train(name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_) -> dict:
+def _train(
+    name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None
+) -> dict:
     s_mod.train()
     s_mod.requires_grad_(True)
     opt = torch.optim.AdamW(
@@ -253,7 +277,7 @@ def _train(name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, lo
         with torch.no_grad():
             t_out = t_mod(*_map(args, to_t), **_map(kwargs, to_t))
         s_out = s_mod(*_map(_map(args, cut), to_s), **_map(_map(kwargs, cut), to_s))
-        loss, n = match_loss(t_out, s_out, W, leading)
+        loss, n = match_loss(t_out, s_out, W, leading, sels)
         if n == 0:
             return {"component": name, "skipped": "no comparable outputs"}
         opt.zero_grad(set_to_none=True)
@@ -274,7 +298,7 @@ def _train(name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, lo
 
 def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: float = 3e-4,
            device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int = 32,
-           seed: int = 0) -> list:  # fmt: skip
+           seed: int = 0, variant: str | None = None) -> list:  # fmt: skip
     """Distil a double (already inherited, inherit.py) from the original in `source` in place."""
     import json
 
@@ -287,7 +311,10 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
     spec = spec or Spec()
     t0 = time.time()
     torch.manual_seed(seed)
-    teacher = Target(source, dtype=dtype, device=device, offload=offload)
+    teacher = Target(source, dtype=dtype, device=device, offload=offload, variant=variant)
+    inh = double_dir / "_doubler" / "inheritance.json"
+    layers = {c["component"]: list((c.get("layers") or {}).values())
+              for c in (json.loads(inh.read_text()) if inh.is_file() else [])}  # fmt: skip
     student = Target(double_dir, dtype="float32", device=device)
     from .inherit import _cfg
 
@@ -317,7 +344,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
             for n, m in teacher.driven().items():
                 if "CausalLM" in type(m).__name__ and teacher.tokenizer is not None:
                     data[n] = _lm_calls(
-                        m, teacher.tokenizer, device, n_seq=4 * n_prompts, new=48, seed=seed
+                        m, teacher.tokenizer, device, n_seq=16 * n_prompts, new=48, seed=seed
                     )
                 elif is_dual(m) or _vision_only(m) or teacher.tokenizer is not None:
                     data[n] = _encoder_calls(m, teacher.tokenizer, n=n_prompts, seed=seed)
@@ -330,7 +357,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
         t_mod = teacher.modules[n]
         t_dtype = next(t_mod.parameters()).dtype
         out.append(_train(n, t_mod, student.modules[n], calls, W, steps, lr, device, t_dtype,
-                          (n or ".") in taps, log))  # fmt: skip
+                          (n or ".") in taps, log, layers.get(n or ".")))  # fmt: skip
     del teacher
     _save(student, plan, double_dir)
     log.info("L2: distilled in %.0f s", time.time() - t0)

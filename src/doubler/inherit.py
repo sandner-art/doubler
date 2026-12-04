@@ -24,6 +24,7 @@ initialisation and are listed.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -174,26 +175,72 @@ def widths_of(plan: dict, configs: dict[str, tuple[dict, dict]]) -> Widths:
 
 
 # --------------------------------------------------------------------------- depth
-def select(n: int, m: int, leading: bool = False) -> list[int]:
-    """Which of `n` layers the double's `m` are: evenly spaced, first and last kept."""
+JUMP = 1.0  # log2 of a block's RMS change that makes it a block to keep (2x up or down)
+
+
+def select(n: int, m: int, leading: bool = False, scores: list[float] | None = None) -> list[int]:
+    """Which of `n` layers the double's `m` are. First and last kept; with `scores` (each block's
+    |log2| change of the residual stream's RMS, from the original's statistics) the blocks that
+    change it most (> 2x: Qwen3's third layer, which makes its massive activation) come next;
+    the rest evenly spaced."""
     if m >= n:
         return list(range(n))
     if leading:
         return list(range(m))
     if m == 1:
         return [0]
-    return [round(i * (n - 1) / (m - 1)) for i in range(m)]
+    keep = {0, n - 1}
+    if scores is not None and len(scores) == n:
+        for i in sorted(range(1, n - 1), key=lambda i: -scores[i]):
+            if len(keep) >= m or scores[i] < JUMP:
+                break
+            keep.add(i)
+    k = m - len(keep)
+    for i in range(k):  # the rest evenly spaced between first and last
+        t = round((i + 1) * (n - 1) / (k + 1))
+        free = [j for j in range(n) if j not in keep]
+        keep.add(min(free, key=lambda j: (abs(j - t), j)))
+    return sorted(keep)
 
 
-def module_map(orig: nn.Module, dbl: nn.Module, leading: bool = False) -> dict[str, str]:
-    """Double module path -> original module path, layers of shorter stacks selected."""
-    out = {"": ""}
+def block_scores(stats_entry: dict | None) -> dict[str, list[float]]:
+    """Per stack (module path), each block's |log2| change of the residual stream's RMS."""
+    out = {}
+    for path, st in ((stats_entry or {}).get("stacks") or {}).items():
+        prev = st.get("in") or {}
+        sc = []
+        for b in st["blocks"]:
+            v = 0.0
+            for k, x in b.items():
+                a = (prev.get(k) or {}).get("rms")
+                if (
+                    a
+                    and x.get("rms")
+                    and a > 0
+                    and x["rms"] > 0
+                    and math.isfinite(a)
+                    and math.isfinite(x["rms"])
+                ):
+                    v = max(v, abs(math.log2(x["rms"] / a)))
+            sc.append(v)
+            prev = b
+        out[path] = sc
+    return out
+
+
+def module_map(orig: nn.Module, dbl: nn.Module, leading: bool = False,
+               scores: dict[str, list[float]] | None = None) -> tuple[dict[str, str], dict[str, list[int]]]:  # fmt: skip
+    """Double module path -> original module path, layers of shorter stacks selected; and the
+    selection of each shortened stack (original path -> layers kept)."""
+    out, sels = {"": ""}, {}
 
     def walk(o, d, op, dp):
         listy = isinstance(d, nn.ModuleList | nn.Sequential) and isinstance(
             o, nn.ModuleList | nn.Sequential
         )
-        sel = select(len(o), len(d), leading) if listy else None
+        sel = select(len(o), len(d), leading, (scores or {}).get(op.rstrip("."))) if listy else None
+        if listy and len(o) != len(d):
+            sels[op.rstrip(".")] = sel
         for name, child in d.named_children():
             if listy and name.isdigit() and int(name) < len(sel):
                 oname = str(sel[int(name)])
@@ -207,15 +254,16 @@ def module_map(orig: nn.Module, dbl: nn.Module, leading: bool = False) -> dict[s
             walk(ochild, child, opath + ".", dpath + ".")
 
     walk(orig, dbl, "", "")
-    return out
+    return out, sels
 
 
 # --------------------------------------------------------------------------- weights
-def inherit_module(orig: nn.Module, dbl: nn.Module, W: Widths, leading: bool = False) -> dict:
+def inherit_module(orig: nn.Module, dbl: nn.Module, W: Widths, leading: bool = False,
+                   scores: dict[str, list[float]] | None = None) -> dict:  # fmt: skip
     """Copy slices of `orig`'s parameters and buffers into `dbl` in place."""
-    mm = module_map(orig, dbl, leading)
+    mm, sels = module_map(orig, dbl, leading, scores)
     osd = dict(orig.state_dict())
-    info = {"copied": 0, "sliced": 0, "unmatched": [], "how": {}}
+    info = {"copied": 0, "sliced": 0, "unmatched": [], "how": {}, "layers": sels}
     with torch.no_grad():
         for name, t in dbl.state_dict().items():
             mod, _, leaf = name.rpartition(".")
@@ -271,9 +319,10 @@ def load_original(source: Path, comp, dtype: torch.dtype | str = "auto") -> nn.M
     return cls.from_pretrained(path, **kw)
 
 
-def inherit(double_dir, source, log_to: list | None = None) -> list:
+def inherit(double_dir, source, stats: dict | None = None, log_to: list | None = None) -> list:
     """Replace a built double's weights by slices of the original's in `source` (a folder with
-    the original's weights, as `collect` reads). Returns a log per component."""
+    the original's weights, as `collect` reads); with the original's `stats`, layers are chosen
+    by how much they change the residual stream (`select`). Returns a log per component."""
     import json
 
     from .calibrate.fit import _save
@@ -295,7 +344,8 @@ def inherit(double_dir, source, log_to: list | None = None) -> list:
     for name, m in tgt.modules.items():  # one original component in memory at a time
         key = name or "."
         orig = load_original(source, comps[name])
-        info = inherit_module(orig, m, W, leading=key in taps)
+        scores = block_scores(((stats or {}).get("components") or {}).get(key))
+        info = inherit_module(orig, m, W, leading=key in taps, scores=scores)
         del orig
         info["unmatched"] = info["unmatched"][:20] + (
             [f"... {len(info['unmatched']) - 20} more"] if len(info["unmatched"]) > 20 else []

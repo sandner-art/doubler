@@ -61,6 +61,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          statistics: bool = True, vocab: int | None = None, report: bool = True,
          run: bool = True, device: str | None = None, distil_steps: int = 300,
          distil_lr: float = 3e-4, distil_prompts: int = 32, teacher_dtype: str = "auto",
+         variant: str | None = None,
          offload: bool | str = False) -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
@@ -80,7 +81,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     device:     where L1 calibration and the report's measurements run the double
                 (default: CUDA when there is one); building is always on the CPU.
     distil_steps, distil_lr, distil_prompts: L2's distillation against the original (distil.py;
-                0 steps skips it);
+                0 steps skips it); `variant` of the original's weight files (fp16...).
                 `teacher_dtype` and `offload` load the original for it, as `collect` does.
     """
     if level == "L1" and stats is None:
@@ -98,29 +99,32 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     out = Path(out) if out else Path(_default_name(source, level))
     build(snap, p, out, seed=seed)
     log.info("%s: built %s (%.0f s)", level, out, time.time() - t0)
+    st = None
+    if stats is not None:
+        from .calibrate import load, save
+
+        st = load(stats)
+        save(st, out / "_doubler" / "stats.json")
     if level == "L2":
         import json
 
         from .inherit import inherit
         from .snapshot import replace_file
 
-        replace_file(
-            out / "_doubler" / "inheritance.json", json.dumps(inherit(out, source), indent=1) + "\n"
-        )
-    if stats is not None:
-        from .calibrate import load, save
+        inh = inherit(out, source, stats=st)
+        replace_file(out / "_doubler" / "inheritance.json", json.dumps(inh, indent=1) + "\n")
+    # L2 keeps its blocks' inherited scales: L1's factors match full-width statistics, which a
+    # subset of channels does not have (they made Qwen3's L2 double worse); its VAE latents
+    # (channels not cut) are still matched to the original's
+    if st is not None and level in ("L1", "L2"):
+        import json
 
-        st = load(stats)
-        save(st, out / "_doubler" / "stats.json")
-        if level in ("L1", "L2"):
-            import json
+        from .calibrate import calibrate
 
-            from .calibrate import calibrate
+        log_ = calibrate(out, st, device=device, vae_only=level == "L2")
+        from .snapshot import replace_file
 
-            log_ = calibrate(out, st, device=device)
-            from .snapshot import replace_file
-
-            replace_file(out / "_doubler" / "calibration.json", json.dumps(log_, indent=1) + "\n")
+        replace_file(out / "_doubler" / "calibration.json", json.dumps(log_, indent=1) + "\n")
     if level == "L2" and distil_steps:
         import json
 
@@ -128,9 +132,9 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
         from .distil import distil
         from .snapshot import replace_file
 
-        spec = Spec.from_dict(st["spec"]) if stats is not None else Spec()
+        spec = Spec.from_dict(st["spec"]) if st is not None else Spec()
         d_log = distil(out, source, spec, steps=distil_steps, lr=distil_lr, device=device, dtype=teacher_dtype,
-                       offload=offload, n_prompts=distil_prompts, seed=seed)  # fmt: skip
+                       offload=offload, n_prompts=distil_prompts, seed=seed, variant=variant)  # fmt: skip
         replace_file(out / "_doubler" / "distillation.json", json.dumps(d_log, indent=1) + "\n")
     rep = None
     if report:

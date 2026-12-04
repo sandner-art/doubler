@@ -19,6 +19,39 @@ def test_depth_selection():
     assert select(3, 5) == [0, 1, 2]
 
 
+def test_layers_that_change_the_residual_stream_are_kept():
+    """Qwen3 0.6B's real statistics: its third layer multiplies the residual stream's RMS by 160
+    (a massive activation); evenly spaced layers would drop it."""
+    from doubler.calibrate import load
+    from doubler.inherit import block_scores
+
+    st = load(fixture_path("real-stats") / "qwen3-0.6b.stats.json")
+    scores = block_scores(st["components"]["."])["model.layers"]
+    assert max(range(28), key=lambda i: scores[i]) == 2
+    assert select(28, 4, scores=scores) == [0, 2, 14, 27]
+    assert select(28, 4) == [0, 9, 18, 27]
+    assert select(28, 4, scores=[0.0] * 28) == [0, 9, 18, 27]  # nothing jumps: evenly spaced
+
+
+def test_distillation_loss_weighs_every_channel():
+    """One huge, nearly constant channel (as in Qwen-type residual streams) must not drown the
+    others: losing the small channels must cost far more than a 1 % error on the big one."""
+    from doubler.distil import _nmse
+
+    torch.manual_seed(0)
+    t = torch.randn(4, 16, 8)
+    t[..., 0] = 16000 + 0.5 * torch.randn(4, 16)
+    lose_small = t.clone()
+    lose_small[..., 1:] = 0
+    big_off = t.clone()
+    big_off[..., 0] *= 1.01
+    assert _nmse(lose_small, t) > 1000 * _nmse(big_off, t)
+    # one global variance cannot tell them apart: the small channels are invisible to it
+    glob = lambda s: torch.nn.functional.mse_loss(s, t) / t.var()  # noqa: E731
+    assert glob(lose_small) < glob(big_off)
+    assert _nmse(t, t) == 0
+
+
 def test_width_rules():
     W = Widths()
     W.pairs |= {(768, 128), (3072, 512), (2048, 256)}

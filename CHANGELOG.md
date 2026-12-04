@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0.dev2 (2026-12-04)
+
+After the first L2 run on real originals (Kaggle; docs/method.md, section 5b):
+
+- **Layers chosen from the statistics**: first and last, then the blocks that change the
+  residual stream's RMS more than 2x, then evenly spaced (`inherit.select`, `block_scores`).
+  Qwen3 0.6B keeps its third layer, which makes its massive activation (`[0, 2, 14, 27]`).
+  The choice is recorded (`inheritance.json`, `layers`) and distillation pairs hidden states by it.
+- **Distillation loss relative to each channel's mean square** (floored at 1 % of the median
+  channel's): the huge constant channels of Qwen-type residual streams no longer drown the
+  prompt-dependent ones (FLUX.2's first L2 double ignored its prompt).
+- **No L1 calibration of inherited blocks**: its factors match full-width statistics, which a
+  subset of channels does not have; only the VAE's latents are still matched (`calibrate(...,
+  vae_only=True)`). The report's activation and output scale checks warn at most for L2.
+- Fix: the original is loaded for distillation with its weight files' `variant` (SD 1.5 and
+  SDXL L2 doubles stopped there: `make(..., variant=...)`, the notebook passes the catalog's).
+- Fix: encoders' distillation texts cycle (CLIP's L2 double stopped with an IndexError);
+  pictures at 224 px at most (DINOv2's config says 518); language models distil on 16 sampled
+  sequences per prompt (512).
+
 ## 0.3.0.dev1 (2026-12-04)
 
 - **L2, first version**: `make(folder_with_weights, level="L2", ...)`.
