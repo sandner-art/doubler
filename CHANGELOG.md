@@ -10,8 +10,11 @@
   to relative errors of 0.23-0.39 and ignored their prompts (prompt spread 0.00-0.02x); on a
   synthetic SD 1.5, prompt agreement goes from -0.12 to 0.45 and CFG response from 0.18x to
   0.97x (contrast 3, 240 steps; docs/method.md, section 5b). Language models keep their KL.
-- Kaggle notebook: `L2_STEPS = 600` (each step now has two passes: FLUX.2 [klein]'s L2 double
-  takes about four times the 41 minutes of the last run; leave it out of `MODELS` if short).
+- Kaggle notebooks, both written by `scripts/kaggle_notebooks.py` from one template:
+  `doubler_kaggle.ipynb` (all models, statistics, behaviour, L0/L1/L2; `L2_STEPS = 600`) and
+  `doubler_kaggle_l2_pipelines.ipynb`, the L2 experiment on SD 1.5 and SDXL alone (no L0/L1,
+  FLUX.2 [klein] left out on purpose: about 2.5 hours for its L2 double now that each step has
+  two passes), with its own results file (`RESULTS`, `doubler-l2-pipelines.zip`).
 
 ## 0.3.0.dev2 (2026-12-04)
 

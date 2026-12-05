@@ -1,0 +1,341 @@
+"""Write the Kaggle notebooks in notebooks/ from one template: python scripts/kaggle_notebooks.py
+
+- doubler_kaggle.ipynb: statistics, behaviour and L0/L1/L2 doubles of all the models below;
+- doubler_kaggle_l2_pipelines.ipynb: L2 doubles of the diffusion pipelines SD 1.5 and SDXL
+  only (L0/L1 baselines come from the first notebook's runs), its own results file.
+
+Each is a separate Kaggle notebook, so experiments keep their own names and versions; change a
+notebook here and regenerate both, not by hand on Kaggle.
+"""
+
+import json
+
+
+def md(s): return {"cell_type": "markdown", "metadata": {}, "source": s.strip("\n").splitlines(keepends=True)}
+def code(s): return {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": s.strip("\n").splitlines(keepends=True)}
+
+cells = [
+md("""
+# doubler on Kaggle: statistics, behaviour and L0/L1/L2 doubles of real originals\nRuns the originals where their weights fit (a Kaggle GPU) and, for each model:\n- collects its **statistics** (`doubler stats`: per-block activation RMS and max |x|, output scales, VAE latent mean/std) and its **behaviour** (`BEHAVIOUR`: settling, CFG response, seed and prompt spread, prompt effects on the final latents; perplexity, next tokens and answer lengths for language models; similarity of outputs for encoders);\n- with `MAKE_L2`, makes an **L2 double** while the weights are downloaded: the original's weights sliced to the double's shapes, calibrated, then distilled against the original (`L2_BUDGET`, `L2_MIN_LAYERS`, `L2_STEPS`). An L2 double is a derivative of the original: its licence applies;\n- with `MAKE_DOUBLES`, builds an **L0 and an L1 double** from the Hub configs (random weights; L1 calibrated to the statistics).\n\nEvery double gets a fidelity report: L0/L1 behaviour is the baseline, L2 behaviour is judged against the original's. Models are named by GRADIENT catalog id (`config/model_catalog.yaml` in GRADIENT: repo, files to download, variant, dtype, gating), or by Hub repo for models GRADIENT does not catalog (CLIP, Qwen3...).\n\nKaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. For gated models (SD 3.5, FLUX.1, FLUX.3) accept the licence on Hugging Face with your account and put your token in Add-ons → Secrets as `HF_TOKEN`. To run unattended: Save Version → Save & Run All. With L2 every model is downloaded (FLUX.2 [klein] 4B: about 16 GB, the slowest); statistics from an earlier run in the same session are reused.\n\nOutput, in `/kaggle/working`: `doubler-results.zip` with `stats/*.stats.json`, the doubles' reports and configs (`doubles/<id>-l0`, `-l1`, `-l2`, each with `fidelity.md`; L2 also `_doubler/inheritance.json` and `distillation.json`; weights too with `ZIP_WEIGHTS = True`) and `summary.md`. Send the zip (or `stats/` and `summary.md`) back."""),
+md("## 1 · Settings"),
+code('''
+DOUBLER = "git+https://github.com/sandner-art/doubler"   # or ...@<tag or commit>
+
+# GRADIENT catalog ids (pipelines) or Hub repos (transformers models), small to large.
+MODELS = [
+    "sd15",
+    "openai/clip-vit-large-patch14",
+    "facebook/dinov2-base",
+    "Qwen/Qwen3-0.6B",
+    "sdxl-base",
+    "flux2-klein-4b",
+    # gated: HF_TOKEN with access granted
+    # "sd35-medium",
+    # "flux3-klein",       # 20 GB, bf16 only (emulated on T4: slow)
+    # "flux1-dev",         # 33 GB: sequential offload, RAM-bound
+]
+CATALOG = None          # None: GRADIENT's catalog on GitHub; or a path / URL
+SIZE, STEPS = 256, 4    # calibration spec (images and steps of the statistics runs)
+BUDGET = "50MB"         # size of each double
+VOCAB = None            # e.g. 8192: vocabulary maps for LLM-encoded pipelines
+MAKE_DOUBLES = True     # L0 + L1 doubles and their reports, next to the statistics
+KEEP_DOWNLOADS = False  # delete each original after its statistics (disk)
+ZIP_WEIGHTS = False     # the zip holds statistics, reports and configs; True adds the doubles' weights
+BEHAVIOUR = True        # also measure what each original does (settling, CFG, prompts, perplexity...)
+RESULTS = "doubler-results"  # name of the zip and of the summary's heading
+MAKE_L2 = True          # L2 doubles: the original's weights, sliced and distilled (needs the download)
+L2_BUDGET = "300MB"     # an L2 double is a small model, not a test fixture: larger than L0/L1
+L2_MIN_LAYERS = 4       # layers per stack (more keeps more behaviour)
+L2_STEPS = 600          # distillation steps per component (each with a second, prompt-swapped pass)
+'''),
+md("## 2 · Install doubler\nPyTorch comes with the Kaggle image; doubler brings diffusers and transformers new enough for FLUX.2/3 and Qwen-Image. Run this cell before anything imports them."),
+code('''
+import subprocess, sys
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", f"doubler[all] @ {DOUBLER}"], check=True)
+import torch, diffusers, transformers, doubler
+print("doubler", doubler.__version__, "| torch", torch.__version__, "| diffusers", diffusers.__version__,
+      "| transformers", transformers.__version__)
+'''),
+md("## 3 · Machine, token, folders"),
+code('''
+import gc, json, os, shutil, time, traceback
+from pathlib import Path
+
+try:
+    from kaggle_secrets import UserSecretsClient
+    os.environ.setdefault("HF_TOKEN", UserSecretsClient().get_secret("HF_TOKEN"))
+except Exception:
+    pass
+TOKEN = os.environ.get("HF_TOKEN") or None
+
+WORK = Path("/kaggle/working") if Path("/kaggle/working").is_dir() else Path.cwd() / "doubler-work"
+# downloads go to scratch space, never to /kaggle/working (20 GB, and saved with the version)
+TEMP = next((p for p in (Path("/kaggle/temp"), Path("/tmp")) if Path("/kaggle").is_dir() and p.is_dir()),
+            WORK / "temp") / "doubler"
+for d in (WORK / "stats", WORK / "doubles", TEMP / "models"):
+    d.mkdir(parents=True, exist_ok=True)
+
+CUDA = torch.cuda.is_available()
+CAP = torch.cuda.get_device_capability(0) if CUDA else (0, 0)
+VRAM = torch.cuda.get_device_properties(0).total_memory / 1e9 if CUDA else 0
+RAM = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
+NATIVE_BF16 = CAP >= (8, 0)   # T4 (7.5) and P100 (6.0) emulate bf16: correct but slow
+print(f"GPU {torch.cuda.get_device_name(0) if CUDA else 'none'} {VRAM:.0f} GB, compute {CAP}, RAM {RAM:.0f} GB, "
+      f"native bf16 {NATIVE_BF16}, token {'yes' if TOKEN else 'no'}")
+'''),
+md("""
+## 4 · What to run, and how
+For each model: where it comes from (catalog entry or Hub repo), its weight dtype and size, and from those the dtype and offload of the statistics run. Statistics are kept in **float32** whenever the model fits (exact, no fp16 overflow); bf16 models too big for that run in bf16. fp16 is never chosen on its own: an overflow would put inf in the statistics (doubler marks such blocks and does not calibrate to them).
+"""),
+code('''
+from doubler import catalog
+from doubler.snapshot import Snapshot
+
+CAT = catalog.load(CATALOG)
+TRANSFORMERS_FILES = ["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja", "*.tiktoken", "README.md", "LICENSE*"]
+
+def resolve(name):
+    if name in CAT:
+        e = CAT[name]
+        if not catalog.doublable(e):
+            raise ValueError(f"{name}: catalog type {e.get('type')} is not a model doubler doubles")
+        return dict(id=name, repo=e["repo_id"], revision=e.get("revision") or None, entry=e,
+                    variant=e.get("variant"), dtype=e.get("torch_dtype") or "float32",
+                    size_gb=float(e.get("size_gb") or 0), gated=bool(e.get("gated")))
+    snap = Snapshot.load(name, token=TOKEN)          # configs + safetensors headers only
+    params = sum(w.params for w in snap.weights.values())
+    dt = max((w.dtype for w in snap.weights.values() if w.dtype), default="F32", key=str)
+    nbytes = sum(w.params * (4 if w.dtype == "F32" else 2) for w in snap.weights.values())
+    return dict(id=name.replace("/", "__"), repo=name, revision=None, entry=None, variant=None,
+                dtype={"BF16": "bfloat16", "F16": "float16"}.get(dt, "float32"), size_gb=nbytes / 1e9, gated=False)
+
+def how(m):
+    size32 = m["size_gb"] * (1 if m["dtype"] == "float32" else 2)
+    if size32 < min(0.8 * VRAM if CUDA else RAM, 0.6 * RAM):
+        dtype, size = "float32", size32
+    elif m["dtype"] == "bfloat16" or NATIVE_BF16:
+        dtype, size = "bfloat16", m["size_gb"] * (1 if m["dtype"] != "float32" else 0.5)
+    else:
+        dtype, size = m["dtype"], m["size_gb"]       # an fp16 original stays fp16
+    if not CUDA:
+        return dtype, "none"
+    offload = "none" if size < 0.8 * VRAM else ("model" if size * 0.6 < 0.8 * VRAM else "sequential")
+    return dtype, offload
+
+PLAN = []
+for name in MODELS:
+    try:
+        m = resolve(name)
+        m["stats_dtype"], m["offload"] = how(m)
+        PLAN.append(m)
+        print(f"{name:34} {m['repo']:46} {m['size_gb']:6.1f} GB {m['dtype']:9} -> stats in {m['stats_dtype']}, offload {m['offload']}"
+              + ("  [gated]" if m["gated"] else ""))
+    except Exception as ex:
+        print(f"{name:34} skipped: {ex}")
+'''),
+md("## 5 · Statistics and L2 doubles (GPU)\nOne model at a time: download (only the files the catalog lists), run on the GPU, keep the statistics; with `MAKE_L2`, make the L2 double while the weights are here (it starts from them: sliced, then distilled against the original); delete the download. Progress lines show each step. A failure is logged and the next model runs."),
+code('''
+import logging
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", force=True)
+for noisy in ("httpx", "httpcore", "urllib3", "filelock"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
+from doubler import make
+from doubler.calibrate import Spec, collect, load, save
+
+SPEC = Spec(size=SIZE, steps=STEPS)
+DEVICE = "cuda" if CUDA else "cpu"
+LOG = {}
+
+def stats_path(m):
+    return WORK / "stats" / f"{m['id']}.stats.json"
+
+def double_dir(m, level):
+    return WORK / "doubles" / f"{m['id']}-{level.lower()}"
+
+def not_passed(report):
+    """Checks that warn or fail, and the behaviour measures (info for L0/L1: L2's baseline)."""
+    return [f"{c['status']:4} {c['id']} {c['component'] or '.'}: {c['detail']}" for c in report["checks"]
+            if c["status"] in ("fail", "warn") or (c["group"] == "behaviour" and c["status"] != "skip")]
+
+def show(m, level, rec, d, t0):
+    rec[level] = {"summary": d.report["summary"], "seconds": round(time.time() - t0), "not_passed": not_passed(d.report)}
+    print(f"=== {m['id']} {level}: {d.report['summary']} in {rec[level]['seconds']} s", flush=True)
+    for line in rec[level]["not_passed"]:
+        print("    " + line[:300])
+
+def stats_ok(m):
+    if not stats_path(m).exists():
+        return False
+    prev = load(stats_path(m))
+    bad = {k: v["nonfinite"] for k, v in prev["components"].items() if v.get("nonfinite")}
+    if BEHAVIOUR and "behaviour" not in prev:
+        bad["behaviour"] = "not measured"
+    if bad:
+        print(f"=== {m['id']}: the earlier statistics lack {bad}; collecting again", flush=True)
+    return not bad
+
+for m in PLAN:
+    t0, rec = time.time(), {"repo": m["repo"]}
+    LOG[m["id"]] = rec
+    have_stats = stats_ok(m)
+    need_l2 = MAKE_L2 and not (double_dir(m, "L2") / "fidelity.json").exists()
+    if have_stats and not need_l2:
+        rec["stats"] = "ok (from an earlier run)"
+        continue
+    folder = None
+    try:
+        print(f"\\n=== {m['id']}: downloading", flush=True)
+        if m["entry"] is not None:
+            folder = catalog.fetch(m["entry"], TEMP / "models", TOKEN)
+        elif Path(m["repo"]).is_dir():
+            folder = Path(m["repo"])                 # a local folder with weights
+        else:
+            from huggingface_hub import snapshot_download
+            folder = Path(snapshot_download(m["repo"], allow_patterns=TRANSFORMERS_FILES, token=TOKEN,
+                                            local_dir=str(TEMP / "models" / m["id"])))
+        rec["download_s"] = round(time.time() - t0)
+        offload = False if m["offload"] == "none" else m["offload"]
+        if have_stats:
+            rec["stats"] = "ok (from an earlier run)"
+        else:
+            print(f"=== {m['id']}: statistics in {m['stats_dtype']}, offload {m['offload']}", flush=True)
+            st = collect(folder, SPEC, dtype=m["stats_dtype"], device=DEVICE, offload=offload,
+                         variant=m["variant"], behaviour=BEHAVIOUR)
+            st["source"], st["revision"] = m["repo"], m["revision"]
+            save(st, stats_path(m))
+            rec["stats_s"] = round(time.time() - t0) - rec["download_s"]
+            rec["nonfinite"] = {k: v["nonfinite"] for k, v in st["components"].items() if v.get("nonfinite")}
+            rec["stats"] = "ok"
+        if need_l2:
+            t1 = time.time()
+            out = double_dir(m, "L2")
+            shutil.rmtree(out, ignore_errors=True)
+            print(f"\\n=== {m['id']}: L2 double ({L2_BUDGET}, {L2_MIN_LAYERS} layers per stack, {L2_STEPS} distillation steps)", flush=True)
+            try:
+                d = make(folder, level="L2", budget=L2_BUDGET, out=out, stats=str(stats_path(m)), device=DEVICE,
+                         min_layers=L2_MIN_LAYERS, distil_steps=L2_STEPS, teacher_dtype=m["stats_dtype"],
+                         offload=offload, variant=m["variant"])
+                show(m, "L2", rec, d, t1)
+            except Exception as ex:
+                rec["L2"] = {"error": f"{type(ex).__name__}: {ex}"}
+                traceback.print_exc()
+    except Exception as ex:
+        rec["error"] = f"stats: {type(ex).__name__}: {ex}"
+        traceback.print_exc()
+    finally:
+        if folder is not None and not KEEP_DOWNLOADS and str(folder).startswith(str(TEMP)):
+            shutil.rmtree(folder, ignore_errors=True)
+        gc.collect()
+        if CUDA:
+            torch.cuda.empty_cache()
+    print(f"=== {m['id']}: {json.dumps({k: v for k, v in rec.items() if k != 'L2'})}", flush=True)
+'''),
+md("## 6 · Doubles (GPU when there is one)\nAn L0 and an L1 double of each model with statistics, configs read from the Hub. Calibration and the report's measurements run on the GPU. Checks that do not pass are printed. With `MAKE_DOUBLES = False` this is skipped: the statistics are enough, doubles can be built anywhere (`doubler make --level L1 --stats ...`)."),
+code('''
+for m in PLAN if MAKE_DOUBLES else []:
+    rec = LOG[m["id"]]
+    if not stats_path(m).exists():
+        continue
+    for level in ("L0", "L1"):
+        t0 = time.time()
+        out = WORK / "doubles" / f"{m['id']}-{level.lower()}"
+        shutil.rmtree(out, ignore_errors=True)
+        print(f"\\n=== {m['id']}: {level} double", flush=True)
+        try:
+            d = make(m["repo"], level=level, budget=BUDGET, out=out, stats=str(stats_path(m)),
+                     revision=m["revision"], token=TOKEN, vocab=VOCAB, device=DEVICE)
+            show(m, level, rec, d, t0)
+        except Exception as ex:
+            rec[level] = {"error": f"{type(ex).__name__}: {ex}"}
+            traceback.print_exc()
+        finally:
+            gc.collect()
+            if CUDA:
+                torch.cuda.empty_cache()
+'''),
+md("## 7 · Summary and export"),
+code('''
+lines = [f"# doubler on real originals ({RESULTS})", "",
+         f"doubler {doubler.__version__}, diffusers {diffusers.__version__}, transformers {transformers.__version__}, "
+         f"GPU {torch.cuda.get_device_name(0) if CUDA else 'cpu'}, spec {SIZE}px/{STEPS} steps, budget {BUDGET}", ""]
+for mid, rec in LOG.items():
+    lines.append(f"## {mid} ({rec['repo']})")
+    if "error" in rec:
+        lines.append(f"- error: `{rec['error']}`")
+    if rec.get("stats_s") is not None:
+        lines.append(f"- statistics: {rec.get('stats')} ({rec.get('download_s')} s download, {rec['stats_s']} s run)")
+    for lv in ("L0", "L1", "L2"):
+        if lv in rec and "error" in rec[lv]:
+            lines.append(f"- {lv}: error `{rec[lv]['error']}`")
+        elif lv in rec:
+            lines.append(f"- {lv}: {rec[lv]['summary']} in {rec[lv]['seconds']} s")
+            lines += [f"  - {x}" for x in rec[lv]["not_passed"]]
+    if rec.get("nonfinite"):
+        lines.append(f"- inf/nan in the statistics: {rec['nonfinite']}")
+    lines.append("")
+(WORK / "summary.md").write_text("\\n".join(lines))
+(WORK / "log.json").write_text(json.dumps(LOG, indent=1))
+print("\\n".join(lines))
+
+import zipfile
+zip_path = WORK / f"{RESULTS}.zip"
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+    for p in [WORK / "summary.md", WORK / "log.json", *sorted((WORK / "stats").glob("*.json")),
+              *sorted(p for p in (WORK / "doubles").rglob("*")
+                      if p.is_file() and (ZIP_WEIGHTS or p.suffix not in (".safetensors", ".bin", ".gguf")))]:
+        z.write(p, p.relative_to(WORK))
+print(zip_path, f"{zip_path.stat().st_size / 1e6:.0f} MB")
+# a download link while the session runs; in a saved version the zip is in the Output tab
+import os
+from IPython.display import FileLink, display
+display(FileLink(os.path.relpath(zip_path)))
+
+'''),
+]
+
+
+
+def write(cells, path):
+    nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+                                      "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+    with open(path, "w") as f:
+        json.dump(nb, f, indent=1)
+    print("wrote", path)
+
+
+def variant(cells, intro, replace):
+    """A copy of `cells` with another introduction and settings."""
+    out = [md(intro)]
+    for c in cells[1:]:
+        src = "".join(c["source"])
+        for old, new in replace:
+            src = src.replace(old, new)
+        out.append({**c, "source": src.splitlines(keepends=True)})
+    return out
+
+
+write(cells, "notebooks/doubler_kaggle.ipynb")
+
+L2_PIPELINES = """
+# doubler on Kaggle: L2 doubles of diffusion pipelines (SD 1.5, SDXL)
+The L2 experiment on the two UNet pipelines: each original is downloaded, its statistics and behaviour are collected, and its **L2 double** is made while the weights are here: the original's weights sliced to the double's shapes, then distilled against the original, with the prompt contrast (each step also replays the call with another prompt's conditioning, and the double learns what the prompt changes). Its fidelity report judges its behaviour against the original's: prompt agreement, prompt spread, CFG response, settling, seed spread. An L2 double is a derivative of the original: its licence applies.
+
+No L0/L1 doubles here (`MAKE_DOUBLES = False`): their baselines come from `doubler_kaggle.ipynb`. FLUX.2 [klein] 4B is left out on purpose: its L2 double takes about 2.5 hours on a T4 with 600 distillation steps and two passes per step; it gets a run of its own once the UNet pipelines show the method works.
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On; `HF_TOKEN` in Add-ons → Secrets if you add gated models. To run unattended: Save Version → Save & Run All. About 30 minutes.
+
+Output, in `/kaggle/working`: `doubler-l2-pipelines.zip` with `stats/*.stats.json`, the L2 doubles' reports and configs (`doubles/<id>-l2`: `fidelity.md`, `_doubler/inheritance.json`, `distillation.json`) and `summary.md`. Send the zip back.
+"""
+l2_models = '''MODELS = [
+    "sd15",
+    "sdxl-base",
+    # left out on purpose (about 2.5 hours for its L2 double on a T4): a run of its own
+    # "flux2-klein-4b",
+]'''
+full_models = "".join(cells[2]["source"]).split("MODELS = [", 1)[1].split("]", 1)[0]
+write(variant(cells, L2_PIPELINES, [
+    ("MODELS = [" + full_models + "]", l2_models),
+    ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+    ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-pipelines"'),
+]), "notebooks/doubler_kaggle_l2_pipelines.ipynb")

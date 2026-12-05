@@ -65,11 +65,15 @@ Gated repos need a token to read their configs (`--token` or `HF_TOKEN`).
 
 ### L1: calibrated to the original's statistics
 
-L1 needs one run of the original, where its weights fit. The Kaggle notebook
-[`notebooks/doubler_kaggle.ipynb`](notebooks/doubler_kaggle.ipynb) does it for a list of
-models named by **GRADIENT catalog id** (GRADIENT's `config/model_catalog.yaml` says where each
-model lives and which files to download) or by Hub repo: it downloads, collects statistics on the
-GPU, builds L0 and L1 doubles with their reports, and zips it all. By hand:
+L1 needs one run of the original, where its weights fit, and L2 its weights. The Kaggle
+notebooks do both on a Kaggle GPU: [`notebooks/doubler_kaggle.ipynb`](notebooks/doubler_kaggle.ipynb)
+collects statistics and behaviour and makes L0, L1 and L2 doubles of a list of models;
+[`notebooks/doubler_kaggle_l2_pipelines.ipynb`](notebooks/doubler_kaggle_l2_pipelines.ipynb) is
+the L2 experiment on SD 1.5 and SDXL alone, with its own results file. Both are written by
+`scripts/kaggle_notebooks.py` from one template: change them there, not on Kaggle. Models are
+named by **GRADIENT catalog id** (GRADIENT's `config/model_catalog.yaml` says where each model
+lives and which files to download) or by Hub repo; each notebook downloads them, runs them on
+the GPU, builds the doubles with their reports, and zips it all. By hand:
 
 ```bash
 doubler fetch flux2-klein-4b -o models                 # the files GRADIENT's catalog lists
