@@ -177,7 +177,7 @@ def test_l2_pipelines_inherit_and_distil(name, tmp_path):
         out=tmp_path / "d",
         stats=st,
         distil_steps=4,
-        distil_prompts=2,
+        distil_prompts=["a red circle", "a blue square"] if name == "sd15" else 2,  # own prompts
     )
     inh = json.loads((d.path / "_doubler/inheritance.json").read_text())
     if name != "flux2-klein":
@@ -204,6 +204,13 @@ def test_l2_pipelines_inherit_and_distil(name, tmp_path):
         assert not [
             c for c in d2.report["checks"] if c["status"] == "fail" and c["group"] != "behaviour"
         ]
+
+
+def test_distillation_prompts_are_doublers_or_your_own():
+    from doubler.distil import prompts
+
+    assert len(set(prompts(40))) == 40  # doubler's own: the four behaviour prompts first
+    assert prompts(["a red circle", "a cube"], 2) == ["a red circle", "a cube"] * 2
 
 
 def test_needs_refining_reads_the_behaviour_checks():

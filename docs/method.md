@@ -422,6 +422,49 @@ agreement under 0.2 or prompt spread under 0.25x (`distil.needs_refining`, `L2_R
 and report both stages. On the test bed it helps a little (table above); the prompt agreement
 stays far from the original's.
 
+**Prompts the original knows, and more steps.** The table above distils and measures with
+doubler's generic prompts ("a lighthouse on a rocky coast..."), which the shapes model never
+saw: its response to them is idiosyncratic. With its own kind of prompts (20 shape prompts for
+distillation, 4 others for the behaviour measures; the original's prompt spread on these is
+0.81; `make(distil_prompts=[...])`):
+
+| Double | Prompt agreement | Prompt spread | CFG response |
+|---|---|---|---|
+| L2 87 MB, inherited | -0.07 | 0.54x | 0.76x |
+| the same, stage 1 (300 steps) | 0.19 | 0.13x | 0.81x |
+| the same, stage 1 (3000 steps) | **0.46** | 0.65x | 0.84x |
+| the same, + stage 2 (600 steps) | **0.44** | **1.07x** | **0.94x** |
+| L2 33 MB, stage 1 (3000 steps) | 0.21 | 0.08x | 0.19x |
+| the same, + stage 2 (600 steps) | 0.20 | 0.11x | 0.29x |
+
+Steps matter most: 300 steps lower the errors and the prompt spread with them, 3000 recover
+both, and stage 2 then brings the spread and CFG response back to the original's. Width matters
+next: at an eighth of the UNet's width and half the text encoder's, 3000 steps and stage 2 leave
+the double nearly deaf to its prompts. A loss on the guidance direction (conditioned minus
+unconditioned output of each guidance call, weighted as the contrast) was tried at 33 MB: its
+error fell from 1.03 to 0.23 on the training calls and the double's CFG response stayed at
+0.13x; at 87 MB and 300 steps it lowered the CFG response from 0.81x to 0.29x. It was dropped.
+
+**Fourth Kaggle run** (0.3.0.dev5, 2026-12-05; 300 MB at float16: SD 1.5's UNet at a quarter of
+its width, 2 heads of 8 per level, text encoder 256 of 768 wide, 4 of 12 layers; SDXL's UNet at
+a fifth; 600 steps, then stage 2 for 600). The UNets barely learned (stage 1 loss 5.0 -> 3.7,
+prompt contrast 0.99 -> 0.90 and 1.00 -> 0.88), the text encoders did (contrast 0.87 -> 0.25,
+0.81 -> 0.09, 0.84 -> 0.14). Stage 2 helped a little:
+
+| Double | Prompt agreement | Prompt spread | CFG response |
+|---|---|---|---|
+| SD 1.5, stage 1 | 0.11 | 0.05x | 0.07x |
+| SD 1.5, + stage 2 | 0.09 | 0.09x | 0.11x |
+| SDXL, stage 1 | -0.05 | 0.02x | 0.03x |
+| SDXL, + stage 2 | 0.04 | 0.12x | 0.08x |
+
+This is the 33 MB row of the test bed: too narrow and too few steps. For scale, BK-SDM (Kim et
+al., 2023, arXiv:2305.15798) removes residual and attention blocks from SD 1.x's UNet but keeps
+its width; its smallest model, BK-SDM-Tiny, keeps 0.50 B of the 1.04 B parameters and is
+distilled on 0.22 M image-text pairs on one A100. A quarter-width UNet keeps about 1/16 of its
+parameters. The next run uses 800 MB (SD 1.5's UNet at half its
+width, SDXL's at 2/5 with its text encoders whole or nearly) and 3000 steps.
+
 Next: importance-based selection (block influence, `1 - cos(x_in, x_out)` of each block, is
 cheap to add to the statistics run; channels by activation magnitude) in place of evenly spaced
 layers and leading channels; intermediate features of the denoiser in the loss; a shared

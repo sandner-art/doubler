@@ -23,6 +23,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import torch
@@ -46,9 +47,19 @@ COND = re.compile(r"encoder_hidden_states|pooled|text_embeds|prompt_embeds|conte
 NOT_COND = re.compile(r"_ids$|mask|timestep|guidance|sample|^hidden_states$")
 
 
-def prompts(n: int) -> list[str]:
+def prompts(n: int | Sequence[str], k: int = 1) -> list[str]:
+    """`k * n` of doubler's own prompts (`n` a number), or the given prompts, `k` times over.
+
+    Give your own to distil a double for a domain: it learns what the original does there
+    (docs/method.md, section 5b: the trained shapes test bed)."""
+    if not isinstance(n, int):
+        return [str(x) for x in n] * k
     out = [f"{s}, {t}" for t in STYLES for s in SUBJECTS]
-    return list(PROMPTS) + out[: max(0, n - len(PROMPTS))]
+    return list(PROMPTS) + out[: max(0, k * n - len(PROMPTS))]
+
+
+def _count(n: int | Sequence[str]) -> int:
+    return n if isinstance(n, int) else len(n)
 
 
 # --------------------------------------------------------------------------- tensors
@@ -343,7 +354,7 @@ def _lm_calls(model, tok, device, n_seq: int, new: int, seed: int) -> list:
     return calls
 
 
-def _encoder_calls(m, tok, n: int, seed: int) -> list:
+def _encoder_calls(m, tok, n: int | Sequence[str], seed: int) -> list:
     from .calibrate.behaviour import pictures
     from .calibrate.stats import _vision_only, is_dual
 
@@ -355,8 +366,8 @@ def _encoder_calls(m, tok, n: int, seed: int) -> list:
     size = size[0] if isinstance(size, list | tuple) else size
     size = min(size, 224)  # DINOv2's config says 518; its position table interpolates
     base = pictures(size)
-    texts = prompts(8 * n)
-    for b in range(n):
+    texts = prompts(n, 8)
+    for b in range(_count(n)):
         kw = {"output_hidden_states": True}
         if vision:
             px = base[torch.randint(0, len(base), (8,), generator=g)]
@@ -462,7 +473,7 @@ def _train(
 
 
 def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: float = 3e-4,
-           device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int = 32,
+           device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int | Sequence[str] = 32,
            seed: int = 0, variant: str | None = None, contrast: float = 3.0) -> list:  # fmt: skip
     """Distil a double (already inherited, inherit.py) from the original in `source` in place."""
     import json
@@ -498,7 +509,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
     with torch.no_grad():
         if teacher.pipe is not None:
             recs = {
-                n: Recorder(m, limit=4 * n_prompts * spec.behaviour_steps)
+                n: Recorder(m, limit=4 * _count(n_prompts) * spec.behaviour_steps)
                 for n, m in teacher.driven().items()
             }
             try:
@@ -513,7 +524,12 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
             for n, m in teacher.driven().items():
                 if "CausalLM" in type(m).__name__ and teacher.tokenizer is not None:
                     data[n] = _lm_calls(
-                        m, teacher.tokenizer, device, n_seq=16 * n_prompts, new=48, seed=seed
+                        m,
+                        teacher.tokenizer,
+                        device,
+                        n_seq=16 * _count(n_prompts),
+                        new=48,
+                        seed=seed,
                     )
                 elif is_dual(m) or _vision_only(m) or teacher.tokenizer is not None:
                     data[n] = _encoder_calls(m, teacher.tokenizer, n=n_prompts, seed=seed)
@@ -557,7 +573,7 @@ def _denoiser(target) -> str | None:
 
 
 def refine(double_dir, source, spec: Spec | None = None, steps: int = 600, lr: float = 3e-4,
-           device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int = 32,
+           device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int | Sequence[str] = 32,
            seed: int = 0, variant: str | None = None, contrast: float = 3.0) -> dict:  # fmt: skip
     """Stage 2 for pipelines: the double's denoiser learns on what its own pipeline feeds it.
 
@@ -600,7 +616,7 @@ def refine(double_dir, source, spec: Spec | None = None, steps: int = 600, lr: f
     }
     run_spec = Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps, seed=seed,
                     images=spec.images)  # fmt: skip
-    limit = 4 * n_prompts * spec.behaviour_steps
+    limit = 4 * _count(n_prompts) * spec.behaviour_steps
     calls = {}
     with torch.no_grad():
         for who, tgt in (("original", teacher), ("double", student)):

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0.dev6 (2026-12-05)
+
+After the fourth Kaggle run (SD 1.5 and SDXL L2 doubles at 300 MB, 600 steps, then stage 2):
+both still ignore their prompts (prompt spread 0.09x and 0.12x after stage 2).
+
+- **Your own distillation prompts**: `make(distil_prompts=[...])` and `refine(prompts=[...])`
+  take a list of prompts as well as a number. On the trained shapes test bed, distilled on its
+  own kind of prompts for 3000 steps and refined, an L2 double at half the UNet's width reaches
+  prompt agreement 0.44, prompt spread 1.07x and CFG response 0.94x (docs/method.md, 5b).
+- The L2 pipelines notebook: `L2_BUDGET = "800MB"` (SD 1.5's UNet at half its width, SDXL's at
+  2/5) and `L2_STEPS = 3000`; about 2 hours on a T4.
+- docs/method.md: the in-domain and longer runs on the test bed, a guidance-direction loss that
+  did not help (dropped), the fourth run's results.
+
 ## 0.3.0.dev5 (2026-12-05)
 
 - **Stage 2 for pipelines** (`doubler.api.refine`, `distil.refine`): the double's own pipeline

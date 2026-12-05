@@ -359,13 +359,13 @@ write(cells, "notebooks/doubler_kaggle.ipynb")
 
 L2_PIPELINES = """
 # doubler on Kaggle: L2 doubles of diffusion pipelines (SD 1.5, SDXL)
-The L2 experiment on the two UNet pipelines: each original is downloaded, its statistics and behaviour are collected, and its **L2 double** is made while the weights are here: the original's weights sliced to the double's shapes, then distilled against the original, with the prompt contrast (each step also replays the call with another prompt's conditioning, and the double learns what the prompt changes). Its fidelity report judges its behaviour against the original's: prompt agreement, prompt spread, CFG response, settling, seed spread. An L2 double is a derivative of the original: its licence applies.
+The L2 experiment on the two UNet pipelines: each original is downloaded, its statistics and behaviour are collected, and its **L2 double** is made while the weights are here: the original's weights sliced to the double's shapes (800 MB: half of SD 1.5's UNet width, 2/5 of SDXL's and its text encoders whole or nearly), then distilled against the original for 3000 steps, with the prompt contrast (each step also replays the call with another prompt's conditioning, and the double learns what the prompt changes). When the double still ignores its prompts, **stage 2** runs (`L2_REFINE = "auto"`): the double's own pipeline runs and its UNet learns the original's output on what that pipeline feeds it; the summary shows both stages. The fidelity report judges behaviour against the original's: prompt agreement, prompt spread, CFG response, settling, seed spread. An L2 double is a derivative of the original: its licence applies.
 
-No L0/L1 doubles here (`MAKE_DOUBLES = False`): their baselines come from `doubler_kaggle.ipynb`. FLUX.2 [klein] 4B is left out on purpose: its L2 double takes about 2.5 hours on a T4 with 600 distillation steps and two passes per step; it gets a run of its own once the UNet pipelines show the method works.
+No L0/L1 doubles here (`MAKE_DOUBLES = False`): their baselines come from `doubler_kaggle.ipynb`. FLUX.2 [klein] 4B is left out on purpose: it gets a run of its own once the UNet pipelines show the method works.
 
-Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On; `HF_TOKEN` in Add-ons → Secrets if you add gated models. To run unattended: Save Version → Save & Run All. About 30 minutes.
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On; `HF_TOKEN` in Add-ons → Secrets if you add gated models. To run unattended: Save Version → Save & Run All. About 2 hours.
 
-Output, in `/kaggle/working`: `doubler-l2-pipelines.zip` with `stats/*.stats.json`, the L2 doubles' reports and configs (`doubles/<id>-l2`: `fidelity.md`, `_doubler/inheritance.json`, `distillation.json`) and `summary.md`. Send the zip back.
+Output, in `/kaggle/working`: `doubler-l2-pipelines.zip` with `stats/*.stats.json`, the L2 doubles' reports and configs (`doubles/<id>-l2`: `fidelity.md`, `_doubler/inheritance.json`, `distillation.json`, `refinement.json`) and `summary.md`. Send the zip back.
 """
 l2_models = """MODELS = [
     "sd15",
@@ -382,6 +382,10 @@ write(
             ("MODELS = [" + full_models + "]", l2_models),
             ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
             ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-pipelines"'),
+            # the fourth run (300 MB, 600 steps) kept a quarter of the UNets' width and ignored the
+            # prompts; on the trained test bed half the width and 3000 steps follow them
+            ('L2_BUDGET = "300MB"    ', 'L2_BUDGET = "800MB"    '),
+            ("L2_STEPS = 600         ", "L2_STEPS = 3000        "),
         ],
     ),
     "notebooks/doubler_kaggle_l2_pipelines.ipynb",
