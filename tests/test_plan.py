@@ -135,6 +135,20 @@ def test_qwen3_lm_keeps_gqa_and_head_dim():
     assert c["vocab_size"] == 151936 and c["tie_word_embeddings"] is True
 
 
+def test_l2_unets_drop_whole_heads_and_groups():
+    """SD 1.5's 8 heads per level (40, 80, 160 channels each) and 32 GroupNorm groups: an L2
+    double keeps fewer heads of the same size and the original's first groups whole, so the
+    leading channels it inherits are whole heads and whole groups."""
+    from doubler.api import plan_double
+
+    _, p = plan_double(fixture_path("sd15"), "L2", "600MB", min_layers=4)
+    ch = {c.field: c.double for c in p.components["unet"].changes}
+    assert ch["block_out_channels"] == [80, 160, 320, 320]
+    assert ch["attention_head_dim"] == 2 and ch["norm_num_groups"] == 8
+    _, p0 = plan_double(fixture_path("sd15"), "L0", "600MB", min_layers=4)
+    assert "attention_head_dim" not in {c.field for c in p0.components["unet"].changes}
+
+
 def test_l2_plans_keep_head_sizes():
     """L2 inherits heads whole: no head-size halving, a warning when that misses the budget."""
     p0, p2 = _plan("flux2-klein", level="L0"), _plan("flux2-klein", level="L2")

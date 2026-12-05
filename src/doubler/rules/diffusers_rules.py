@@ -32,19 +32,16 @@ class UNet(Rule):
     uses_r = False
 
     def shrink(self, e: Edit, k: Knobs, floors: Floors) -> None:
+        if k.whole_heads and self._whole_heads(e, k):
+            self._depth(e)
+            return
         boc = list(e.get("block_out_channels"))
         new = _scaled_channels(boc, 16 * 2**k.s)
         e.set("block_out_channels", new, "width", "narrower blocks, same number of levels")
         if isinstance(e.get("norm_num_groups"), int):
             e.set("norm_num_groups", pick_groups(e.get("norm_num_groups"), new), "width",
                   "GroupNorm groups that divide the new widths")  # fmt: skip
-        lpb = e.get("layers_per_block")
-        e.set("layers_per_block", [1] * len(lpb) if isinstance(lpb, list) else 1, "depth",
-              "one ResNet per block")  # fmt: skip
-        for key in ("transformer_layers_per_block", "reverse_transformer_layers_per_block"):
-            v = e.get(key)
-            if v is not None:
-                e.set(key, _ones_like(v), "depth", "one transformer layer per attention block")
+        self._depth(e)
         # heads: SD 1.x's `attention_head_dim` is a head *count*; keep counts where they divide
         hk = (
             "num_attention_heads"
@@ -61,6 +58,58 @@ class UNet(Rule):
         e.set(hk, new_heads, "heads", "attention heads that divide the new widths")
         if isinstance(e.get("time_embedding_dim"), int):
             e.set("time_embedding_dim", new[0] * 4, "width", "time embedding, 4x the first block")
+
+    @staticmethod
+    def _depth(e: Edit) -> None:
+        lpb = e.get("layers_per_block")
+        e.set("layers_per_block", [1] * len(lpb) if isinstance(lpb, list) else 1, "depth",
+              "one ResNet per block")  # fmt: skip
+        for key in ("transformer_layers_per_block", "reverse_transformer_layers_per_block"):
+            v = e.get(key)
+            if v is not None:
+                e.set(key, _ones_like(v), "depth", "one transformer layer per attention block")
+
+    @staticmethod
+    def _whole_heads(e: Edit, k: Knobs) -> bool:
+        """L2: fewer heads of the original's size per level, and, where the levels allow one
+        count, the original's GroupNorm groups whole, so the leading channels the double
+        inherits are whole heads and whole groups (SD 1.5: 8 heads of 40, 80, 160 channels ->
+        2 heads, [80, 160, 320, 320] channels, 8 of the 32 groups of 10, 20, 40). Narrowing every
+        head instead (L0/L1) mixes pieces of the original's heads in each of the double's."""
+        hk = (
+            "num_attention_heads"
+            if e.get("num_attention_heads") is not None
+            else "attention_head_dim"
+        )
+        boc, heads = list(e.get("block_out_channels")), e.get(hk)
+        per = heads if isinstance(heads, list) else [heads] * len(boc)
+        if not all(
+            isinstance(h, int) and h > 0 and c % h == 0 for c, h in zip(boc, per, strict=True)
+        ):
+            return False
+        size = [c // h for c, h in zip(boc, per, strict=True)]
+        # 1, 2, 4... heads at the widest level, the others in proportion: every step adds heads
+        # until the original's (the planner widens while a step changes something)
+        f = min(1.0, 2**k.s / max(per))
+        new_h = [max(1, min(h, round(h * f))) for h in per]
+        new = [h * z for h, z in zip(new_h, size, strict=True)]
+        e.set("block_out_channels", new, "width", "fewer heads of the original's size per level")
+        e.set(hk, new_h if isinstance(heads, list) else new_h[0], "heads",
+              "fewer heads, each the original's size (L2)")  # fmt: skip
+        g = e.get("norm_num_groups")
+        if isinstance(g, int):
+            gs = [c // g for c in boc] if all(c % g == 0 for c in boc) else None
+            counts = {n // z for n, z in zip(new, gs, strict=True) if n % z == 0} if gs else set()
+            whole = (
+                gs is not None
+                and len(counts) == 1
+                and all(n % z == 0 for n, z in zip(new, gs, strict=True))
+            )
+            e.set("norm_num_groups", counts.pop() if whole else pick_groups(g, new), "width",
+                  "the original's GroupNorm groups, whole" if whole else "GroupNorm groups that divide the new widths")  # fmt: skip
+        if isinstance(e.get("time_embedding_dim"), int):
+            e.set("time_embedding_dim", new[0] * 4, "width", "time embedding, 4x the first block")
+        return True
 
 
 def _ones_like(v):

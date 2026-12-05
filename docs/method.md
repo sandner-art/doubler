@@ -330,6 +330,19 @@ loss saw, and FLUX.2's first L2 double ignored its prompt (prompt spread 0.002 o
 original's); against their own variance, which is tiny, they dominate as well. AdamW,
 learning rate 3e-4 with warm-up and cosine decay.
 
+**UNets drop whole heads.** L0/L1 narrow a UNet's channels and keep its head count (SD 1.5's
+`attention_head_dim` is a count, 8 per level), which at L2 cut every inherited head into pieces:
+the double's 8 heads of 8 channels each took parts of the original's 40-channel heads, and its
+attention patterns meant nothing. At L2 a UNet keeps fewer heads of the original's size per
+level and, where the levels allow one count, the original's GroupNorm groups whole (SD 1.5 at
+300 MB: 2 heads per level, [80, 160, 320, 320] channels, 8 of its 32 groups of 10, 20 and 40
+channels; SDXL: [1, 2, 4] heads of 64), so the leading channels it inherits are whole heads and
+whole groups.
+
+**Blocks too.** A denoiser's blocks (a UNet's levels; a transformer's kept blocks against the
+original's `sel[j]`) are compared as well, on the double's channels, with their own prompt
+contrast: the output alone is a long way from cross-attention.
+
 **Prompt contrast.** What a prompt changes is a small part of a denoiser's output and of a text
 encoder's: the noise prediction can be matched to a relative error of 0.28 while that part is
 lost entirely, and then the double ignores its prompt (the second Kaggle run: SD 1.5, SDXL
@@ -370,7 +383,11 @@ layer choice from statistics, the loss above and no calibration (0.3.0.dev2). Wi
 run, 0.3.0.dev2): DINOv2 0.98; CLIP ViT-L/14 0.86 for pictures and 0.51 for texts (L1 0.67 and
 0.17); Qwen3 0.6B perplexity 211 and 26 % agreement (from 490 and 15 %); the three diffusion
 pipelines distilled to low errors (SD 1.5: text encoder 0.23, UNet 0.28) and still ignored their
-prompts, which led to the prompt contrast (0.3.0.dev3).
+prompts, which led to the prompt contrast (0.3.0.dev3). With it (third run, SD 1.5 and SDXL,
+600 steps) the text encoders learned what prompts change (contrast error 0.86 -> 0.14 and
+0.81 -> 0.09) and the UNets did not (1.08 -> 0.98, 1.07 -> 1.00: their output did not move with
+the prompt); prompt spread stayed at 0.02x and 0.01x. That led to whole heads and the blocks'
+loss (0.3.0.dev4).
 
 Next: importance-based selection (block influence, `1 - cos(x_in, x_out)` of each block, is
 cheap to add to the statistics run; channels by activation magnitude) in place of evenly spaced

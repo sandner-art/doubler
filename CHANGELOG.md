@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0.dev4 (2026-12-05)
+
+After the third Kaggle run (SD 1.5 and SDXL L2 doubles with the prompt contrast): their text
+encoders learned what prompts change (contrast error 0.86 -> 0.14, 0.81 -> 0.09), their UNets
+did not (1.08 -> 0.98, 1.07 -> 1.00), and the doubles still ignored their prompts.
+
+- **L2 UNets drop whole heads** (`Knobs.whole_heads`, the UNet rule): fewer heads of the
+  original's size per level, the original's GroupNorm groups whole where the levels allow one
+  count. L0/L1's narrowing kept SD 1.5's 8 heads per level and cut each inherited head into
+  pieces (8 heads of 8 channels from 40-channel heads). SD 1.5 at 300 MB: 2 heads per level,
+  [80, 160, 320, 320] channels, 8 groups; SDXL: [1, 2, 4] heads of 64.
+- **Denoiser blocks in the distillation loss**: a UNet's levels, a transformer's kept blocks
+  against the original's, on the double's channels, each with its own prompt contrast
+  (`distil.block_pairs`, `Taps`).
+
 ## 0.3.0.dev3 (2026-12-05)
 
 - **Prompt contrast in distillation** (`distil.contrast_loss`, `make(distil_contrast=3.0)`):

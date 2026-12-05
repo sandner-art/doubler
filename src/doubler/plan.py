@@ -142,7 +142,7 @@ def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: 
 
         wiring.vocab = plan_maps(snap, layout, vocab, PROMPTS)
     names = order(layout)
-    knobs = {n: Knobs(0, 0, min_layers) for n in names}
+    knobs = {n: Knobs(0, 0, min_layers, level == "L2") for n in names}
     p = _evaluate(snap, layout, wiring, knobs, dtype, budget, level)
     # 2. over budget: halve head sizes of the largest components first, while that helps
     exhausted: set[str] = set()
@@ -161,7 +161,7 @@ def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: 
             break
         big = max(cands, key=lambda n: p.components[n].bytes)
         k = knobs[big]
-        trial = {**knobs, big: Knobs(k.s, k.r + 1, k.min_layers)}
+        trial = {**knobs, big: Knobs(k.s, k.r + 1, k.min_layers, k.whole_heads)}
         q = _evaluate(snap, layout, wiring, trial, dtype, budget, level)
         if q.components[big].bytes > 0.9 * p.components[big].bytes:  # embeddings dominate: no gain
             exhausted.add(big)
@@ -169,7 +169,7 @@ def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: 
         knobs, p = trial, q
     # 3. under budget: widen everything together
     while p.total_bytes <= budget:
-        wider = {n: Knobs(k.s + 1, k.r, k.min_layers) for n, k in knobs.items()}
+        wider = {n: Knobs(k.s + 1, k.r, k.min_layers, k.whole_heads) for n, k in knobs.items()}
         if any(k.s > MAX_S for k in wider.values()):
             break
         q = _evaluate(snap, layout, wiring, wider, dtype, budget, level)

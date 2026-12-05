@@ -227,6 +227,69 @@ def _swap(kw: dict, other: dict) -> dict | None:
     return out if swapped else None
 
 
+BLOCK = re.compile(
+    r"^(down_blocks|up_blocks)\.\d+$|^mid_block$|"
+    r"^(transformer_blocks|single_transformer_blocks|joint_transformer_blocks|blocks)\.\d+$"
+)
+
+
+def block_pairs(t_mod, s_mod, sels: dict | None) -> list[tuple[str, str]]:
+    """(double's block, original's block) of a denoiser: a UNet's levels (same names), a
+    transformer's kept blocks (the double's `j` against the original's `sel[j]`)."""
+    from transformers import PreTrainedModel
+
+    if isinstance(s_mod, PreTrainedModel):  # encoders compare their hidden states already
+        return []
+    t_names = dict(t_mod.named_modules())
+    out = []
+    for name, _ in s_mod.named_modules():
+        if not BLOCK.match(name):
+            continue
+        stack, _, j = name.rpartition(".")
+        tname = f"{stack}.{sels[stack][int(j)]}" if j.isdigit() and stack in (sels or {}) else name
+        if tname in t_names:
+            out.append((name, tname))
+    return out
+
+
+class Taps:
+    """Outputs of named blocks during one forward pass (tensors of tuples kept in order)."""
+
+    def __init__(self, module, names: list[str]):
+        mods = dict(module.named_modules())
+        self.out: dict[str, list] = {}
+        self.hs = [mods[n].register_forward_hook(self._hook(n)) for n in names if n in mods]
+
+    def _hook(self, name):
+        def h(mod, args, out):
+            xs = out if isinstance(out, tuple | list) else (out,)
+            ts = []
+            for x in xs:
+                if torch.is_tensor(x):
+                    ts.append(x)
+                elif isinstance(x, tuple | list):  # a UNet down block's residuals
+                    continue
+            self.out[name] = ts
+
+        return h
+
+    def close(self):
+        for h in self.hs:
+            h.remove()
+
+
+def block_losses(tf: dict, sf: dict, pairs, W: Widths) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """(original's block output cut to the double's channels, double's) for every block pair."""
+    out = []
+    for s_name, t_name in pairs:
+        for tt, ss in zip(tf.get(t_name, []), sf.get(s_name, []), strict=False):
+            if tt.is_floating_point() and ss.is_floating_point():
+                r = _restrict(tt.float(), ss, W)
+                if r is not None:
+                    out.append((r, ss.float()))
+    return out
+
+
 def _same_shapes(a, b) -> bool:
     ta, tb = [], []
     _map(a, lambda x, k="": ta.append(tuple(x.shape)) or x)
@@ -317,7 +380,7 @@ def _encoder_calls(m, tok, n: int, seed: int) -> list:
 # --------------------------------------------------------------------------- training
 def _train(
     name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None,
-    contrast: float = 3.0,
+    contrast: float = 3.0, block_sels: dict | None = None,
 ) -> dict:  # fmt: skip
     s_mod.train()
     s_mod.requires_grad_(True)
@@ -336,20 +399,27 @@ def _train(
     lm = "CausalLM" in type(s_mod).__name__  # next-token KL: no contrast needed
     c_first = c_last = None
 
+    pairs = block_pairs(t_mod, s_mod, block_sels)
+    t_taps, s_taps = Taps(t_mod, [t for _, t in pairs]), Taps(s_mod, [s for s, _ in pairs])
+
     def run(args, kwargs):
         if hidden and kwargs.get("return_dict", True) is not False:
             kwargs = {**kwargs, "output_hidden_states": True}
         with torch.no_grad():
             t_out = t_mod(*_map(args, to_t), **_map(kwargs, to_t))
-        return t_out, s_mod(*_map(_map(args, cut), to_s), **_map(_map(kwargs, cut), to_s))
+            tf = dict(t_taps.out)
+        s_out = s_mod(*_map(_map(args, cut), to_s), **_map(_map(kwargs, cut), to_s))
+        return t_out, s_out, block_losses(tf, dict(s_taps.out), pairs, W)
 
     for i in range(steps):
         args, kwargs = calls[i % len(calls)]
-        t_out, s_out = run(args, kwargs)
+        t_out, s_out, feats = run(args, kwargs)
         loss, n = match_loss(t_out, s_out, W, leading, sels)
         if n == 0:
             return {"component": name, "skipped": "no comparable outputs"}
         loss = loss / n
+        if feats:  # every block of a denoiser, on the double's channels
+            loss = loss + sum(_nmse(ss, tt) for tt, ss in feats) / len(feats)
         if contrast and not lm and len(calls) > 1:
             j = (i * 7 + 1 + i // len(calls)) % len(calls)  # another call, varying with the epoch
             j = j if j != i % len(calls) else (j + 1) % len(calls)
@@ -358,8 +428,14 @@ def _train(
             if swapped is not None:
                 a2, k2 = args, swapped
             if swapped is not None or _same_shapes((args, kwargs), (a2, k2)):
-                t2, s2 = run(a2, k2)
+                t2, s2, feats2 = run(a2, k2)
                 c, m = contrast_loss(t_out, s_out, t2, s2, W, leading, sels)
+                for (ta, sa), (tb, sb) in zip(
+                    feats, feats2, strict=False
+                ):  # what the prompt changes, per block
+                    if ta.shape == tb.shape and sa.shape == sb.shape:
+                        cb, mb = contrast_loss(ta, sa, tb, sb, W)
+                        c, m = c + cb, m + mb
                 if m:
                     c = c / m
                     loss = loss + contrast * c
@@ -374,6 +450,8 @@ def _train(
         v = float(loss.detach())
         first = v if first is None else first
         last = v if last is None else 0.9 * last + 0.1 * v
+    t_taps.close()
+    s_taps.close()
     s_mod.eval()
     s_mod.requires_grad_(False)
     log_.info("L2: %s distilled: %d steps on %d calls, loss %.3g -> %.3g, contrast %s (%.0f s)", name or ".",
@@ -400,8 +478,9 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
     torch.manual_seed(seed)
     teacher = Target(source, dtype=dtype, device=device, offload=offload, variant=variant)
     inh = double_dir / "_doubler" / "inheritance.json"
-    layers = {c["component"]: list((c.get("layers") or {}).values())
-              for c in (json.loads(inh.read_text()) if inh.is_file() else [])}  # fmt: skip
+    inh = json.loads(inh.read_text()) if inh.is_file() else []
+    layers = {c["component"]: list((c.get("layers") or {}).values()) for c in inh}
+    stacks = {c["component"]: c.get("layers") or {} for c in inh}
     student = Target(double_dir, dtype="float32", device=device)
     from .inherit import _cfg
 
@@ -444,7 +523,8 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
         t_mod = teacher.modules[n]
         t_dtype = next(t_mod.parameters()).dtype
         out.append(_train(n, t_mod, student.modules[n], calls, W, steps, lr, device, t_dtype,
-                          (n or ".") in taps, log, layers.get(n or "."), contrast))  # fmt: skip
+                          (n or ".") in taps, log, layers.get(n or "."), contrast,
+                          stacks.get(n or ".")))  # fmt: skip
     del teacher
     _save(student, plan, double_dir)
     log.info("L2: distilled in %.0f s", time.time() - t0)

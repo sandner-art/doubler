@@ -42,6 +42,7 @@ class Knobs:
     s: int = 0
     r: int = 0
     min_layers: int = 2
+    whole_heads: bool = False  # L2: drop whole heads (and GroupNorm groups), keep their sizes
 
 
 @dataclass
