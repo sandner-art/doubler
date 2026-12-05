@@ -107,3 +107,73 @@ def trained_lm(fixture: Path, out: Path, steps: int = 300, budget: str = "40MB",
             p_t.copy_(p)
     _save(t, json.loads((out / "_doubler/plan.json").read_text())["plan"], out)
     return out
+
+
+# a small text-to-image original that follows its prompts: what L2 has to keep in a pipeline
+SHAPE_COLOURS = {"red": (1.0, -0.8, -0.8), "green": (-0.8, 1.0, -0.8), "blue": (-0.8, -0.8, 1.0),
+                 "yellow": (1.0, 1.0, -0.8)}  # fmt: skip
+SHAPES = ("circle", "square", "stripe")
+BACKGROUNDS = {"white": 0.9, "black": -0.9}
+
+
+def shape_prompt(colour: str, shape: str, bg: str) -> str:
+    return f"a {colour} {shape} on a {bg} background"
+
+
+def shape_picture(colour: str, shape: str, bg: str, size: int, g: torch.Generator) -> torch.Tensor:
+    """A picture in [-1, 1] of the prompt, at a random place and size."""
+    y, x = torch.meshgrid(torch.linspace(-1, 1, size), torch.linspace(-1, 1, size), indexing="ij")
+    cx, cy = (torch.rand(2, generator=g) - 0.5) * 0.8
+    r = 0.3 + 0.25 * float(torch.rand(1, generator=g))
+    if shape == "circle":
+        mask = (x - cx) ** 2 + (y - cy) ** 2 < r**2
+    elif shape == "square":
+        mask = ((x - cx).abs() < r) & ((y - cy).abs() < r)
+    else:
+        mask = (y - cy).abs() < r / 3
+    img = torch.full((3, size, size), BACKGROUNDS[bg])
+    for c in range(3):
+        img[c][mask] = SHAPE_COLOURS[colour][c]
+    return img
+
+
+def trained_sd(fixture: Path, out: Path, steps: int = 1500, budget: str = "120MB", size: int = 128,
+               seed: int = 7) -> Path:  # fmt: skip
+    """An SD 1.5-shaped pipeline whose UNet is trained (DDPM, 10 % empty prompts for CFG) on
+    pictures of coloured shapes: its outputs depend on the prompt as a real model's do."""
+    from diffusers import DDPMScheduler
+
+    src = teacher(fixture, out, budget=budget, min_layers=2)
+    torch.manual_seed(seed)
+    g = torch.Generator().manual_seed(seed)
+    t = Target(src, dtype="float32")
+    pipe = t.pipe
+    unet, vae, te, tok = pipe.unet, pipe.vae, pipe.text_encoder, pipe.tokenizer
+    keys = [(c, s, b) for c in SHAPE_COLOURS for s in SHAPES for b in BACKGROUNDS]
+    with torch.no_grad():
+        enc = tok([shape_prompt(*k) for k in keys] + [""], padding="max_length", max_length=tok.model_max_length,
+                  truncation=True, return_tensors="pt")  # fmt: skip
+        emb = te(enc["input_ids"])[0]
+        pics = torch.stack([shape_picture(*k, size, g) for k in keys for _ in range(6)])
+        lat = vae.encode(pics).latent_dist.mean * vae.config.scaling_factor
+        lat = lat / lat.std()  # unit-variance latents, as the scaling factor makes them for SD
+    labels = torch.arange(len(keys)).repeat_interleave(6)
+    sched = DDPMScheduler.from_config(pipe.scheduler.config)
+    unet.train()
+    unet.requires_grad_(True)
+    opt = torch.optim.AdamW(unet.parameters(), lr=3e-4)
+    for _ in range(steps):
+        i = torch.randint(0, len(lat), (16,), generator=g)
+        x0, cond = lat[i], emb[labels[i]].clone()
+        cond[torch.rand(16, generator=g) < 0.1] = emb[-1]  # unconditional, for CFG
+        noise = torch.randn(x0.shape, generator=g)
+        ts = torch.randint(0, sched.config.num_train_timesteps, (16,), generator=g)
+        pred = unet(sched.add_noise(x0, noise, ts), ts, encoder_hidden_states=cond).sample
+        loss = torch.nn.functional.mse_loss(pred, noise)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    unet.eval()
+    unet.requires_grad_(False)
+    _save(t, json.loads((src / "_doubler/plan.json").read_text())["plan"], src)
+    return src

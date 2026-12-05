@@ -380,7 +380,7 @@ def _encoder_calls(m, tok, n: int, seed: int) -> list:
 # --------------------------------------------------------------------------- training
 def _train(
     name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None,
-    contrast: float = 3.0, block_sels: dict | None = None,
+    contrast: float = 3.0, block_sels: dict | None = None, cond_W: Widths | None = None,
 ) -> dict:  # fmt: skip
     s_mod.train()
     s_mod.requires_grad_(True)
@@ -390,7 +390,7 @@ def _train(
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: min(1.0, (i + 1) / 20) * 0.5 * (1 + math.cos(math.pi * i / steps))
     )
-    cut, to_t, to_s = _cut(W), _to(device, t_dtype), _to(device, torch.float32)
+    cut, to_t, to_s = _cut(cond_W or W), _to(device, t_dtype), _to(device, torch.float32)
     first = last = None
     t0 = time.time()
     from transformers import PreTrainedModel
@@ -490,6 +490,9 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
         if n in teacher.modules
     }
     W = widths_of(plan, configs)
+    # the conditioning a denoiser reads is cut only as its text encoders are
+    text = {k: v for k, v in configs.items() if k.startswith("text_encoder")}
+    cond_W = widths_of(plan, text) if text else W
     taps = plan.get("taps") or {}
     out: list = []
     with torch.no_grad():
@@ -524,8 +527,181 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
         t_dtype = next(t_mod.parameters()).dtype
         out.append(_train(n, t_mod, student.modules[n], calls, W, steps, lr, device, t_dtype,
                           (n or ".") in taps, log, layers.get(n or "."), contrast,
-                          stacks.get(n or ".")))  # fmt: skip
+                          stacks.get(n or "."), cond_W))  # fmt: skip
     del teacher
     _save(student, plan, double_dir)
     log.info("L2: distilled in %.0f s", time.time() - t0)
     return out
+
+
+# --------------------------------------------------------------------------- stage 2
+def _take_cond(kw: dict, other: dict) -> dict:
+    """`kw` with every text-conditioning tensor taken from `other`, whatever its width."""
+    out = dict(kw)
+    for k, v in kw.items():
+        o = other.get(k)
+        if isinstance(v, dict) and isinstance(o, dict):
+            out[k] = _take_cond(v, o)
+        elif (
+            torch.is_tensor(v) and torch.is_tensor(o) and COND.search(k) and not NOT_COND.search(k)
+        ):
+            out[k] = o
+    return out
+
+
+def _denoiser(target) -> str | None:
+    from transformers import PreTrainedModel
+
+    names = [n for n, m in target.driven().items() if not isinstance(m, PreTrainedModel)]
+    return names[0] if len(names) == 1 else None
+
+
+def refine(double_dir, source, spec: Spec | None = None, steps: int = 600, lr: float = 3e-4,
+           device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int = 32,
+           seed: int = 0, variant: str | None = None, contrast: float = 3.0) -> dict:  # fmt: skip
+    """Stage 2 for pipelines: the double's denoiser learns on what its own pipeline feeds it.
+
+    Stage 1 (`distil`) trains the denoiser on the original's text conditioning, cut to the
+    double's channels; in use it gets its own text encoders' output, which can differ enough
+    that the prompt is lost. Here the double's whole pipeline runs (its encoders, its latents
+    along its own steps) and its calls are recorded; the original's denoiser gives the target
+    for the same latents and timestep with the original's conditioning for the same prompt (the
+    calls of both pipelines pair up in order: same prompts, seeds and steps). Only the denoiser
+    learns: outputs, blocks and prompt contrast, as in stage 1."""
+    import json
+
+    from .calibrate.fit import _save
+    from .calibrate.stats import Target
+    from .inherit import _cfg
+
+    double_dir = Path(double_dir)
+    plan = json.loads((double_dir / "_doubler" / "plan.json").read_text())["plan"]
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    spec = spec or Spec()
+    t0 = time.time()
+    torch.manual_seed(seed)
+    teacher = Target(source, dtype=dtype, device=device, offload=offload, variant=variant)
+    student = Target(double_dir, dtype="float32", device=device)
+    if teacher.pipe is None or student.pipe is None:
+        return {"skipped": "not a pipeline"}
+    name = _denoiser(student)
+    if name is None or name not in teacher.modules:
+        return {"skipped": "no single denoiser"}
+    configs = {
+        n or ".": (_cfg(teacher.modules[n]), _cfg(m))
+        for n, m in student.modules.items()
+        if n in teacher.modules
+    }
+    W = widths_of(plan, configs)
+    inh = double_dir / "_doubler" / "inheritance.json"
+    stacks = {
+        c["component"]: c.get("layers") or {}
+        for c in (json.loads(inh.read_text()) if inh.is_file() else [])
+    }
+    run_spec = Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps, seed=seed,
+                    images=spec.images)  # fmt: skip
+    limit = 4 * n_prompts * spec.behaviour_steps
+    calls = {}
+    with torch.no_grad():
+        for who, tgt in (("original", teacher), ("double", student)):
+            rec = Recorder(tgt.modules[name], limit)
+            try:
+                tgt.drive(run_spec)
+            finally:
+                rec.close()
+            calls[who] = rec.calls
+    n = min(len(calls["original"]), len(calls["double"]))
+    pairs_ = [(t, s) for t, s in zip(calls["original"][:n], calls["double"][:n], strict=True)
+              if _take_cond(s[1], t[1]) is not None]  # fmt: skip
+    log.info("L2 stage 2: %d calls of the double's pipeline paired with the original's (%.0f s)", len(pairs_),
+             time.time() - t0)  # fmt: skip
+    if not pairs_:
+        return {"skipped": "no paired calls"}
+    t_mod, s_mod = teacher.modules[name], student.modules[name]
+    t_dtype = next(t_mod.parameters()).dtype
+    to_t, to_s = _to(device, t_dtype), _to(device, torch.float32)
+    blocks = block_pairs(t_mod, s_mod, stacks.get(name or "."))
+    t_taps, s_taps = Taps(t_mod, [t for _, t in blocks]), Taps(s_mod, [s for s, _ in blocks])
+    s_mod.train()
+    s_mod.requires_grad_(True)
+    opt = torch.optim.AdamW(
+        [p for p in s_mod.parameters() if p.is_floating_point()], lr=lr, weight_decay=0.0
+    )
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda i: min(1.0, (i + 1) / 20) * 0.5 * (1 + math.cos(math.pi * i / steps))
+    )
+
+    def run(t_call, s_call):
+        (s_args, s_kw), (_, t_kw) = s_call, t_call
+        with torch.no_grad():
+            t_out = t_mod(*_map(s_args, to_t), **_map(_take_cond(s_kw, t_kw), to_t))
+            tf = dict(t_taps.out)
+        s_out = s_mod(*_map(s_args, to_s), **_map(s_kw, to_s))
+        return t_out, s_out, block_losses(tf, dict(s_taps.out), blocks, W)
+
+    first = last = c_first = c_last = None
+    for i in range(steps):
+        t_call, s_call = pairs_[i % len(pairs_)]
+        t_out, s_out, feats = run(t_call, s_call)
+        loss, m = match_loss(t_out, s_out, W)
+        if m == 0:
+            break
+        loss = loss / m
+        if feats:
+            loss = loss + sum(_nmse(ss, tt) for tt, ss in feats) / len(feats)
+        if contrast and len(pairs_) > 1:
+            j = (i * 7 + 1 + i // len(pairs_)) % len(pairs_)
+            t_j, s_j = pairs_[j]
+            # the same latents and timestep, another prompt's conditioning: the double's own
+            # for the double, the original's for the original
+            t2, s2, feats2 = run(
+                (None, _take_cond(t_call[1], t_j[1])), (s_call[0], _take_cond(s_call[1], s_j[1]))
+            )
+            c, k = contrast_loss(t_out, s_out, t2, s2, W)
+            for (ta, sa), (tb, sb) in zip(feats, feats2, strict=False):
+                if ta.shape == tb.shape and sa.shape == sb.shape:
+                    cb, kb = contrast_loss(ta, sa, tb, sb, W)
+                    c, k = c + cb, k + kb
+            if k:
+                c = c / k
+                loss = loss + contrast * c
+                cv = float(c.detach())
+                c_first = cv if c_first is None else c_first
+                c_last = cv if c_last is None else 0.9 * c_last + 0.1 * cv
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(s_mod.parameters(), 1.0)
+        opt.step()
+        sched.step()
+        v = float(loss.detach())
+        first = v if first is None else first
+        last = v if last is None else 0.9 * last + 0.1 * v
+    t_taps.close()
+    s_taps.close()
+    s_mod.eval()
+    s_mod.requires_grad_(False)
+    del teacher
+    _save(student, plan, double_dir)
+    log.info("L2 stage 2: %s refined: %d steps on %d calls, loss %.3g -> %.3g, contrast %s (%.0f s)", name, steps,
+             len(pairs_), first or 0, last or 0, f"{c_first:.3g} -> {c_last:.3g}" if c_first is not None else "-",
+             time.time() - t0)  # fmt: skip
+    return {"component": name, "steps": steps, "calls": len(pairs_), "loss_first": first, "loss_last": last,
+            "contrast_first": c_first, "contrast_last": c_last, "contrast": contrast, "lr": lr}  # fmt: skip
+
+
+def needs_refining(report: dict, agreement: float = 0.2, prompt: float = 0.25) -> str | None:
+    """Why an L2 double of a pipeline should get stage 2 (`refine`), or None: its prompt effects
+    do not agree with the original's, or its prompts move its output too little."""
+    import re as _re
+
+    why = []
+    for c in report["checks"]:
+        if c["id"] == "behaviour.agreement" and "final latents" in c["detail"]:
+            m = _re.search(r"cosine (-?[0-9.]+)", c["detail"])
+            if m and float(m[1]) < agreement:
+                why.append(f"prompt agreement {float(m[1]):.2f} < {agreement}")
+        if c["id"] == "behaviour.prompt":
+            m = _re.search(r"\(original [0-9.e+-]+, ([0-9.]+)x", c["detail"])
+            if m and float(m[1]) < prompt:
+                why.append(f"prompt spread {float(m[1]):.2f}x < {prompt}x")
+    return "; ".join(why) or None

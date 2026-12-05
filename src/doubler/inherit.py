@@ -97,12 +97,16 @@ class Widths:
                         self.pairs.add(p)
 
     def target(self, n: int) -> int | None:
-        """The double's size of an original dimension of size `n` (wired widths first)."""
+        """The double's size of a conditioning tensor the original's text encoders made, of size
+        `n`: a wired width (cross_attention_dim...) or one of the encoders' own (a pooled
+        projection); None when the double reads it whole. Build these Widths from the text
+        encoders only (`distil`): a width that merely divides `n`, or another component's equal
+        width (SD 1.5's safety checker), is no reason to cut an uncut encoder's output."""
         for a, b in self.composite:
             if a == n:
                 return b
-        best = max(((w, w2) for w, w2 in self.pairs if n % w == 0), default=None)
-        return n // best[0] * best[1] if best else None
+        exact = [w2 for w, w2 in self.pairs if w == n]
+        return max(exact) if exact else None
 
     def pick(self, n: int, m: int) -> tuple[torch.Tensor, str]:
         """Indices of the original's ``n`` entries a double's ``m`` correspond to, and how."""
@@ -154,6 +158,9 @@ def widths_of(plan: dict, configs: dict[str, tuple[dict, dict]]) -> Widths:
             parts = []
             for comp, attr, f in terms:
                 if comp == "@self":
+                    if name not in configs:  # widths of the text encoders alone (distil)
+                        parts = None
+                        break
                     o, d = configs[name]
                     a, b = _flat(o).get(attr), _flat(d).get(attr)
                 else:

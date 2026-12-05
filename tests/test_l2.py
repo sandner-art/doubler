@@ -112,6 +112,7 @@ def test_width_rules():
     idx, how = W3.pick(2048, 288)
     assert how == "wired" and idx.tolist() == list(range(128)) + list(range(768, 928))
     assert W3.target(2048) == 288 and W3.target(768) == 128
+    assert W3.target(1536) is None  # divisible by 768, but no width of that size
 
 
 def test_an_l2_double_at_full_size_is_the_original(tmp_path):
@@ -192,6 +193,34 @@ def test_l2_pipelines_inherit_and_distil(name, tmp_path):
         c["group"] == "behaviour" and c["status"] in ("pass", "warn", "fail")
         for c in d.report["checks"]
     )
+    if name == "sd15":
+        # stage 2: the double's own pipeline runs, its denoiser learns on what that pipeline feeds it
+        from doubler.api import refine
+
+        d2 = refine(d.path, src, steps=4, prompts=2)
+        r = json.loads((d.path / "_doubler/refinement.json").read_text())
+        assert r["component"] == "unet" and r["calls"] > 0, r
+        assert r["loss_last"] == r["loss_last"], r  # finite
+        assert not [
+            c for c in d2.report["checks"] if c["status"] == "fail" and c["group"] != "behaviour"
+        ]
+
+
+def test_needs_refining_reads_the_behaviour_checks():
+    from doubler.distil import needs_refining
+
+    def report(agreement, spread):
+        return {"checks": [
+            {"id": "behaviour.agreement", "group": "behaviour",
+             "detail": f"what each prompt changes in the final latents (8x8) agrees with the original: cosine {agreement}"},
+            {"id": "behaviour.prompt", "group": "behaviour",
+             "detail": f"prompts spread, relative to seeds: 0.1 (original 0.66, {spread}x)"},
+        ]}  # fmt: skip
+
+    assert needs_refining(report(0.8, 0.9)) is None
+    assert needs_refining(report(-0.06, 0.9))
+    assert needs_refining(report(0.8, 0.02))
+    assert needs_refining({"checks": []}) is None  # no behaviour checks: nothing to judge
 
 
 @pytest.mark.slow

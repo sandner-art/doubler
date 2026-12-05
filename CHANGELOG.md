@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0.dev5 (2026-12-05)
+
+- **Stage 2 for pipelines** (`doubler.api.refine`, `distil.refine`): the double's own pipeline
+  runs, its denoiser's calls are paired with the original's, and the denoiser learns the
+  original's output on the double's latents (600 steps at 3e-4 by default). Writes
+  `_doubler/refinement.json` and a new report. `distil.needs_refining(report)` says when:
+  prompt agreement under 0.2 or prompt spread under 0.25x.
+- Kaggle notebooks: `L2_REFINE = "auto"` runs stage 2 after an L2 pipeline double that ignores
+  its prompts; the summary shows "L2 stage 1" and "L2".
+- Fix: distillation cut the text conditioning even when the text encoders were not cut (a width
+  pair that merely divided, or another component's exact pair: `RuntimeError 154x128 and
+  256x16`). The conditioning's widths now come from the text encoders' configs alone, exact or
+  composite pairs only (`Widths.target`).
+- A trained test bed: `tests/synthetic.trained_sd`, an SD-shaped pipeline trained on coloured
+  shapes, so prompt agreement measures something (docs/method.md, section 5b, with results).
+
 ## 0.3.0.dev4 (2026-12-05)
 
 After the third Kaggle run (SD 1.5 and SDXL L2 doubles with the prompt contrast): their text

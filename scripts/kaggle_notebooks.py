@@ -11,14 +11,29 @@ notebook here and regenerate both, not by hand on Kaggle.
 import json
 
 
-def md(s): return {"cell_type": "markdown", "metadata": {}, "source": s.strip("\n").splitlines(keepends=True)}
-def code(s): return {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": s.strip("\n").splitlines(keepends=True)}
+def md(s):
+    return {
+        "cell_type": "markdown",
+        "metadata": {},
+        "source": s.strip("\n").splitlines(keepends=True),
+    }
+
+
+def code(s):
+    return {
+        "cell_type": "code",
+        "metadata": {},
+        "execution_count": None,
+        "outputs": [],
+        "source": s.strip("\n").splitlines(keepends=True),
+    }
+
 
 cells = [
-md("""
+    md("""
 # doubler on Kaggle: statistics, behaviour and L0/L1/L2 doubles of real originals\nRuns the originals where their weights fit (a Kaggle GPU) and, for each model:\n- collects its **statistics** (`doubler stats`: per-block activation RMS and max |x|, output scales, VAE latent mean/std) and its **behaviour** (`BEHAVIOUR`: settling, CFG response, seed and prompt spread, prompt effects on the final latents; perplexity, next tokens and answer lengths for language models; similarity of outputs for encoders);\n- with `MAKE_L2`, makes an **L2 double** while the weights are downloaded: the original's weights sliced to the double's shapes, calibrated, then distilled against the original (`L2_BUDGET`, `L2_MIN_LAYERS`, `L2_STEPS`). An L2 double is a derivative of the original: its licence applies;\n- with `MAKE_DOUBLES`, builds an **L0 and an L1 double** from the Hub configs (random weights; L1 calibrated to the statistics).\n\nEvery double gets a fidelity report: L0/L1 behaviour is the baseline, L2 behaviour is judged against the original's. Models are named by GRADIENT catalog id (`config/model_catalog.yaml` in GRADIENT: repo, files to download, variant, dtype, gating), or by Hub repo for models GRADIENT does not catalog (CLIP, Qwen3...).\n\nKaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. For gated models (SD 3.5, FLUX.1, FLUX.3) accept the licence on Hugging Face with your account and put your token in Add-ons → Secrets as `HF_TOKEN`. To run unattended: Save Version → Save & Run All. With L2 every model is downloaded (FLUX.2 [klein] 4B: about 16 GB, the slowest); statistics from an earlier run in the same session are reused.\n\nOutput, in `/kaggle/working`: `doubler-results.zip` with `stats/*.stats.json`, the doubles' reports and configs (`doubles/<id>-l0`, `-l1`, `-l2`, each with `fidelity.md`; L2 also `_doubler/inheritance.json` and `distillation.json`; weights too with `ZIP_WEIGHTS = True`) and `summary.md`. Send the zip (or `stats/` and `summary.md`) back."""),
-md("## 1 · Settings"),
-code('''
+    md("## 1 · Settings"),
+    code("""
 DOUBLER = "git+https://github.com/sandner-art/doubler"   # or ...@<tag or commit>
 
 # GRADIENT catalog ids (pipelines) or Hub repos (transformers models), small to large.
@@ -47,17 +62,22 @@ MAKE_L2 = True          # L2 doubles: the original's weights, sliced and distill
 L2_BUDGET = "300MB"     # an L2 double is a small model, not a test fixture: larger than L0/L1
 L2_MIN_LAYERS = 4       # layers per stack (more keeps more behaviour)
 L2_STEPS = 600          # distillation steps per component (each with a second, prompt-swapped pass)
-'''),
-md("## 2 · Install doubler\nPyTorch comes with the Kaggle image; doubler brings diffusers and transformers new enough for FLUX.2/3 and Qwen-Image. Run this cell before anything imports them."),
-code('''
+L2_REFINE = "auto"      # stage 2 for pipelines (the denoiser learns on its own pipeline's conditioning):
+                        # "auto" when stage 1 leaves the prompt ignored, "always", or None
+L2_REFINE_STEPS = 600
+"""),
+    md(
+        "## 2 · Install doubler\nPyTorch comes with the Kaggle image; doubler brings diffusers and transformers new enough for FLUX.2/3 and Qwen-Image. Run this cell before anything imports them."
+    ),
+    code("""
 import subprocess, sys
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", f"doubler[all] @ {DOUBLER}"], check=True)
 import torch, diffusers, transformers, doubler
 print("doubler", doubler.__version__, "| torch", torch.__version__, "| diffusers", diffusers.__version__,
       "| transformers", transformers.__version__)
-'''),
-md("## 3 · Machine, token, folders"),
-code('''
+"""),
+    md("## 3 · Machine, token, folders"),
+    code("""
 import gc, json, os, shutil, time, traceback
 from pathlib import Path
 
@@ -82,12 +102,12 @@ RAM = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
 NATIVE_BF16 = CAP >= (8, 0)   # T4 (7.5) and P100 (6.0) emulate bf16: correct but slow
 print(f"GPU {torch.cuda.get_device_name(0) if CUDA else 'none'} {VRAM:.0f} GB, compute {CAP}, RAM {RAM:.0f} GB, "
       f"native bf16 {NATIVE_BF16}, token {'yes' if TOKEN else 'no'}")
-'''),
-md("""
+"""),
+    md("""
 ## 4 · What to run, and how
 For each model: where it comes from (catalog entry or Hub repo), its weight dtype and size, and from those the dtype and offload of the statistics run. Statistics are kept in **float32** whenever the model fits (exact, no fp16 overflow); bf16 models too big for that run in bf16. fp16 is never chosen on its own: an overflow would put inf in the statistics (doubler marks such blocks and does not calibrate to them).
 """),
-code('''
+    code("""
 from doubler import catalog
 from doubler.snapshot import Snapshot
 
@@ -132,16 +152,20 @@ for name in MODELS:
               + ("  [gated]" if m["gated"] else ""))
     except Exception as ex:
         print(f"{name:34} skipped: {ex}")
-'''),
-md("## 5 · Statistics and L2 doubles (GPU)\nOne model at a time: download (only the files the catalog lists), run on the GPU, keep the statistics; with `MAKE_L2`, make the L2 double while the weights are here (it starts from them: sliced, then distilled against the original); delete the download. Progress lines show each step. A failure is logged and the next model runs."),
-code('''
+"""),
+    md(
+        "## 5 · Statistics and L2 doubles (GPU)\nOne model at a time: download (only the files the catalog lists), run on the GPU, keep the statistics; with `MAKE_L2`, make the L2 double while the weights are here (it starts from them: sliced, then distilled against the original); delete the download. Progress lines show each step. A failure is logged and the next model runs."
+    ),
+    code('''
 import logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", force=True)
 for noisy in ("httpx", "httpcore", "urllib3", "filelock"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
 from doubler import make
+from doubler.api import refine
 from doubler.calibrate import Spec, collect, load, save
+from doubler.distil import needs_refining
 
 SPEC = Spec(size=SIZE, steps=STEPS)
 DEVICE = "cuda" if CUDA else "cpu"
@@ -217,6 +241,14 @@ for m in PLAN:
                          min_layers=L2_MIN_LAYERS, distil_steps=L2_STEPS, teacher_dtype=m["stats_dtype"],
                          offload=offload, variant=m["variant"])
                 show(m, "L2", rec, d, t1)
+                why = needs_refining(d.report) if L2_REFINE == "auto" else ("always" if L2_REFINE else None)
+                if why:
+                    rec["L2 stage 1"] = rec.pop("L2")
+                    print(f"\\n=== {m['id']}: L2 stage 2, the denoiser on its own pipeline's conditioning ({why})", flush=True)
+                    t2 = time.time()
+                    d = refine(out, folder, steps=L2_REFINE_STEPS, device=DEVICE, teacher_dtype=m["stats_dtype"],
+                               offload=offload, variant=m["variant"])
+                    show(m, "L2", rec, d, t2)
             except Exception as ex:
                 rec["L2"] = {"error": f"{type(ex).__name__}: {ex}"}
                 traceback.print_exc()
@@ -231,8 +263,10 @@ for m in PLAN:
             torch.cuda.empty_cache()
     print(f"=== {m['id']}: {json.dumps({k: v for k, v in rec.items() if k != 'L2'})}", flush=True)
 '''),
-md("## 6 · Doubles (GPU when there is one)\nAn L0 and an L1 double of each model with statistics, configs read from the Hub. Calibration and the report's measurements run on the GPU. Checks that do not pass are printed. With `MAKE_DOUBLES = False` this is skipped: the statistics are enough, doubles can be built anywhere (`doubler make --level L1 --stats ...`)."),
-code('''
+    md(
+        "## 6 · Doubles (GPU when there is one)\nAn L0 and an L1 double of each model with statistics, configs read from the Hub. Calibration and the report's measurements run on the GPU. Checks that do not pass are printed. With `MAKE_DOUBLES = False` this is skipped: the statistics are enough, doubles can be built anywhere (`doubler make --level L1 --stats ...`)."
+    ),
+    code("""
 for m in PLAN if MAKE_DOUBLES else []:
     rec = LOG[m["id"]]
     if not stats_path(m).exists():
@@ -253,9 +287,9 @@ for m in PLAN if MAKE_DOUBLES else []:
             gc.collect()
             if CUDA:
                 torch.cuda.empty_cache()
-'''),
-md("## 7 · Summary and export"),
-code('''
+"""),
+    md("## 7 · Summary and export"),
+    code("""
 lines = [f"# doubler on real originals ({RESULTS})", "",
          f"doubler {doubler.__version__}, diffusers {diffusers.__version__}, transformers {transformers.__version__}, "
          f"GPU {torch.cuda.get_device_name(0) if CUDA else 'cpu'}, spec {SIZE}px/{STEPS} steps, budget {BUDGET}", ""]
@@ -265,7 +299,7 @@ for mid, rec in LOG.items():
         lines.append(f"- error: `{rec['error']}`")
     if rec.get("stats_s") is not None:
         lines.append(f"- statistics: {rec.get('stats')} ({rec.get('download_s')} s download, {rec['stats_s']} s run)")
-    for lv in ("L0", "L1", "L2"):
+    for lv in ("L0", "L1", "L2 stage 1", "L2"):
         if lv in rec and "error" in rec[lv]:
             lines.append(f"- {lv}: error `{rec[lv]['error']}`")
         elif lv in rec:
@@ -291,14 +325,20 @@ import os
 from IPython.display import FileLink, display
 display(FileLink(os.path.relpath(zip_path)))
 
-'''),
+"""),
 ]
 
 
-
 def write(cells, path):
-    nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-                                      "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+    nb = {
+        "cells": cells,
+        "metadata": {
+            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            "language_info": {"name": "python"},
+        },
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
     with open(path, "w") as f:
         json.dump(nb, f, indent=1)
     print("wrote", path)
@@ -327,15 +367,22 @@ Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On; `HF_T
 
 Output, in `/kaggle/working`: `doubler-l2-pipelines.zip` with `stats/*.stats.json`, the L2 doubles' reports and configs (`doubles/<id>-l2`: `fidelity.md`, `_doubler/inheritance.json`, `distillation.json`) and `summary.md`. Send the zip back.
 """
-l2_models = '''MODELS = [
+l2_models = """MODELS = [
     "sd15",
     "sdxl-base",
     # left out on purpose (about 2.5 hours for its L2 double on a T4): a run of its own
     # "flux2-klein-4b",
-]'''
+]"""
 full_models = "".join(cells[2]["source"]).split("MODELS = [", 1)[1].split("]", 1)[0]
-write(variant(cells, L2_PIPELINES, [
-    ("MODELS = [" + full_models + "]", l2_models),
-    ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
-    ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-pipelines"'),
-]), "notebooks/doubler_kaggle_l2_pipelines.ipynb")
+write(
+    variant(
+        cells,
+        L2_PIPELINES,
+        [
+            ("MODELS = [" + full_models + "]", l2_models),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-pipelines"'),
+        ],
+    ),
+    "notebooks/doubler_kaggle_l2_pipelines.ipynb",
+)

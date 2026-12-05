@@ -20,12 +20,13 @@ log = logging.getLogger("doubler")
 @dataclass
 class Double:
     path: Path
-    plan: Plan
+    plan: Plan | None
     report: dict | None
 
     def __repr__(self) -> str:
         s = (self.report or {}).get("summary", {})
-        return f"Double({str(self.path)!r}, {self.plan.total_bytes:,} B, report={s})"
+        size = f", {self.plan.total_bytes:,} B" if self.plan is not None else ""
+        return f"Double({str(self.path)!r}{size}, report={s})"
 
 
 def quiet() -> None:
@@ -149,3 +150,26 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
 def _default_name(source: str | Path, level: str) -> str:
     base = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(str(source)).name or str(source)).strip("-")
     return f"{base}-double-{level.lower()}"
+
+
+def refine(double_dir, source, *, steps: int = 600, lr: float = 3e-4, prompts: int = 32, contrast: float = 3.0,
+           device: str | None = None, teacher_dtype: str = "auto", offload: bool | str = False,
+           variant: str | None = None, run: bool = True) -> Double:  # fmt: skip
+    """Stage 2 of an L2 double of a pipeline (distil.refine): its denoiser learns on what its own
+    pipeline feeds it. Writes _doubler/refinement.json and a new fidelity report."""
+    import json
+
+    from .calibrate import load
+    from .calibrate.drive import Spec
+    from .distil import refine as _refine
+    from .report import write_report
+    from .snapshot import replace_file
+
+    out = Path(double_dir)
+    st = out / "_doubler" / "stats.json"
+    spec = Spec.from_dict(load(st)["spec"]) if st.is_file() else Spec()
+    r = _refine(out, source, spec, steps=steps, lr=lr, device=device, dtype=teacher_dtype, offload=offload,
+                n_prompts=prompts, variant=variant, contrast=contrast)  # fmt: skip
+    replace_file(out / "_doubler" / "refinement.json", json.dumps(r, indent=1) + "\n")
+    rep = write_report(out, run=run, device=device)
+    return Double(path=out, plan=None, report=rep)

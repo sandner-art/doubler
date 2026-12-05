@@ -389,6 +389,39 @@ prompts, which led to the prompt contrast (0.3.0.dev3). With it (third run, SD 1
 the prompt); prompt spread stayed at 0.02x and 0.01x. That led to whole heads and the blocks'
 loss (0.3.0.dev4).
 
+**A trained test bed for pipelines.** The synthetic pipelines above have random weights: their
+prompt effects are noise, and a double can only agree with noise. `tests/synthetic.trained_sd`
+trains an SD-shaped pipeline (104 MB) to draw coloured shapes on coloured backgrounds from
+prompts such as "a red circle on a blue background" (DDPM, 1500 steps, 10 % empty prompts for
+classifier-free guidance). Its prompt spread is 0.66 and its CFG response 0.89. Its doubles
+(prompt agreement: cosine of what each prompt changes in the pooled final latents, the
+double's against the original's; spreads relative to the original's):
+
+| Double | Prompt agreement | Prompt spread | CFG response |
+|---|---|---|---|
+| L1 (random weights, calibrated) | -0.07 | 2.75x | — |
+| L2 87 MB (UNet 4 of 8 heads, text encoder whole), inherited | -0.15 | 0.85x | 0.78x |
+| the same, stage 1 (300 steps) | 0.00 | 0.37x | 0.81x |
+| the same, + stage 2 (300 steps, lr 1e-4) | 0.07 | 0.43x | 0.84x |
+| the same, + stage 2 (600 steps, lr 3e-4) | 0.08 | 0.48x | 0.85x |
+| L2 33 MB (UNet 1 head per level, text encoder 128 wide), inherited | -0.09 | 0.06x | 0.24x |
+| the same, stage 1 (300 steps) | -0.06 | 0.09x | 0.32x |
+
+An L2 double distilled without cutting (the original's size) stays at 1.00 / 1.00x / 1.00x, so
+the losses come from the cut, not from the training. Halving the UNet's heads keeps a prompt
+response of about the original's size that points elsewhere; cutting the text encoder as well
+loses the response. Stage 1 lowers the double's errors and, here, its prompt spread.
+
+**Stage 2** (`refine`, `doubler.api.refine`): stage 1 trains the denoiser on the original's
+text conditioning cut to the double's channels; in use it gets its own text encoders' output.
+Stage 2 runs the double's whole pipeline, records its denoiser's calls and pairs them in order
+with the original's (same prompts, seeds and steps); the target is the original's denoiser on
+the double's latents and timestep with the original's conditioning. Only the denoiser learns
+(outputs, blocks, prompt contrast). The Kaggle notebooks run it when stage 1 leaves prompt
+agreement under 0.2 or prompt spread under 0.25x (`distil.needs_refining`, `L2_REFINE = "auto"`)
+and report both stages. On the test bed it helps a little (table above); the prompt agreement
+stays far from the original's.
+
 Next: importance-based selection (block influence, `1 - cos(x_in, x_out)` of each block, is
 cheap to add to the statistics run; channels by activation magnitude) in place of evenly spaced
 layers and leading channels; intermediate features of the denoiser in the loss; a shared
