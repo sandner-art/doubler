@@ -465,10 +465,45 @@ distilled on 0.22 M image-text pairs on one A100. A quarter-width UNet keeps abo
 parameters. The next run uses 800 MB (SD 1.5's UNet at half its
 width, SDXL's at 2/5 with its text encoders whole or nearly) and 3000 steps.
 
-Next: importance-based selection (block influence, `1 - cos(x_in, x_out)` of each block, is
-cheap to add to the statistics run; channels by activation magnitude) in place of evenly spaced
-layers and leading channels; intermediate features of the denoiser in the loss; a shared
-low-rank basis for the residual stream as an alternative to channel selection.
+**How a UNet double starts** (0.3.0.dev7). Three changes to where an L2 UNet's weights come
+from, compared on the trained shapes test bed and, with `notebooks/doubler_kaggle_l2_init.ipynb`,
+on SD 1.5.
+
+- *Skip connections, fixed.* An up-block resnet reads its hidden state and a skip from the down
+  path side by side (SD 1.5: 1920 = 1280 + 640). Doubler cut that input as one width: its
+  leading channels, or equal parts. At reduced width 7 of SD 1.5's 12 up resnets read the
+  original channels of the wrong tensor (`inherit.concat_parts` now cuts each part as its own
+  width; `l2_init="first-unaligned"` rebuilds the old way for comparison).
+- *Heads chosen by importance* (`l2_init="importance"`, `importance.py`). Every width keeps one
+  set of channels shared by all its tensors; the units of choice are heads (SD 1.5: 8 per
+  width, of 40, 80, 160 channels). Each head is scored on the original: what makes its channels
+  is zeroed, and the change of the noise prediction and of the prompt's effect on 24 recorded
+  calls is measured (LAPTOP-Diff's one-shot output loss, applied to heads). The most important
+  half is kept.
+- *Dropped heads folded in* (`l2_init="fold"`). Each dropped head is merged into the kept head
+  whose weights are most like it, channel by channel: made channels averaged, read channels
+  added, attention queries added (`inherit._merge`; exact for duplicated channels, tested).
+
+Test bed, its own kind of prompts (as above); agreement / spread / CFG:
+
+| Start | 87 MB, step 0 | 87 MB, 1000 steps (first loss) | 33 MB, step 0 | 33 MB, 1000 steps |
+|---|---|---|---|---|
+| first-unaligned (before) | -0.07 / 0.54x / 0.76x | 0.39 / 0.29x / 0.77x (6.95) | -0.05 / 0.06x / 0.24x | 0.02 / 0.07x / 0.31x |
+| first (skips fixed) | 0.02 / 0.57x / 0.86x | **0.42** / 0.35x / 0.71x (6.62) | -0.03 / 0.08x / 0.33x | **0.18** / 0.09x / 0.48x |
+| importance | 0.01 / 0.48x / 0.90x | 0.31 / 0.31x / 0.73x (**5.32**) | 0.04 / 0.07x / 0.22x | 0.01 / 0.06x / 0.14x |
+| fold | 0.05 / **0.64x / 0.96x** | 0.40 / 0.35x / 0.76x (6.83) | -0.00 / **0.29x / 0.60x** | 0.02 / 0.10x / **0.57x** |
+
+The skip fix helps, most at the narrow width (agreement 0.02 -> 0.18 after 1000 steps).
+Choosing heads by importance lowers the starting error (5.32 against 6.62) and does not carry
+over: after 1000 steps it is the worst start. Folding gives the best step-0 prompt spread and
+CFG response, keeps the best CFG response after training at 33 MB, and does not raise the prompt
+agreement. On this test bed, with 8 heads per width and 4 test prompts, the measures are noisy;
+the SD 1.5 notebook asks the same question with a real model. Neither selection is the default.
+
+Next: layers chosen by output loss (LAPTOP-Diff) instead of evenly spaced; the mid block
+dropped and the text encoders kept whole before the UNet loses width; random conditioning
+(arXiv:2504.02011) with a large prompt pool instead of the two-prompt contrast; teacher outputs
+cached so that a T4 trains only the double.
 
 **Licence.** An L2 double carries slices of the original's weights: it is a derivative, under
 the original's licence (the model card says so; L0/L1 doubles carry none).

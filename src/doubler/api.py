@@ -57,6 +57,9 @@ def plan_double(source: str | Path, level: str = "L0", budget: str | int = "50MB
     return snap, plan(snap, layout, parse_size(budget), level, dtype, min_layers, statistics, vocab)
 
 
+INITS = ("first", "importance", "fold", "first-unaligned")
+
+
 def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          out: str | Path | None = None, *, stats=None, seed: int = 0, dtype: str | None = None,
          revision: str | None = None, token: str | bool | None = None, min_layers: int = 2,
@@ -64,7 +67,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          run: bool = True, device: str | None = None, distil_steps: int = 300,
          distil_lr: float = 3e-4, distil_prompts: int | Sequence[str] = 32, teacher_dtype: str = "auto",
          variant: str | None = None, distil_contrast: float = 3.0,
-         offload: bool | str = False) -> Double:  # fmt: skip
+         offload: bool | str = False, l2_init: str = "first") -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
     level:      'L0' (shape: configs, tokenizers, schedulers, layouts), 'L1' (L0 calibrated
@@ -87,6 +90,11 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
                 own list); `variant` of the original's weight files (fp16...);
                 `distil_contrast`: weight of the loss on what prompts change (distil.contrast_loss).
                 `teacher_dtype` and `offload` load the original for it, as `collect` does.
+    l2_init:    how an L2 denoiser starts (importance.py): 'first' keeps the leading heads of each
+                width; 'importance' the heads whose removal changes the original's output most;
+                'fold' those, with each dropped head merged into the kept head most like it;
+                'first-unaligned' is 'first' with UNet skip concatenations cut as before
+                0.3.0.dev7 (for comparison only).
     """
     if level == "L1" and stats is None:
         raise ValueError("L1 needs the original's statistics: stats='<file from doubler stats>'")
@@ -115,7 +123,22 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
         from .inherit import inherit
         from .snapshot import replace_file
 
-        inh = inherit(out, source, stats=st)
+        if l2_init not in INITS:
+            raise ValueError(f"l2_init: one of {', '.join(INITS)}, not {l2_init!r}")
+        selection = None
+        if l2_init in ("importance", "fold"):
+            from .calibrate.drive import Spec
+            from .importance import choose
+
+            spec = Spec.from_dict(st["spec"]) if st is not None else Spec()
+            selection = choose(out, source, spec, fold=l2_init == "fold", device=device, dtype=teacher_dtype,
+                               offload=offload, variant=variant, seed=seed)  # fmt: skip
+            replace_file(
+                out / "_doubler" / "selection.json", json.dumps(selection, indent=1) + "\n"
+            )
+        inh = inherit(
+            out, source, stats=st, selection=selection, skips=l2_init != "first-unaligned"
+        )
         replace_file(out / "_doubler" / "inheritance.json", json.dumps(inh, indent=1) + "\n")
     # L2 keeps its blocks' inherited scales: L1's factors match full-width statistics, which a
     # subset of channels does not have (they made Qwen3's L2 double worse); its VAE latents

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0.dev7 (2026-12-05)
+
+- **Fix: UNet skip connections at L2.** An up-block resnet reads its hidden state and a skip
+  from the down path concatenated (SD 1.5: 1920 = 1280 + 640); doubler cut that input as one
+  width, so at reduced width 7 of SD 1.5's 12 up resnets read the wrong original channels. Each
+  part is now cut as its own width (`inherit.concat_parts`). On the trained test bed at an
+  eighth of the UNet's width, prompt agreement after 1000 steps rises from 0.02 to 0.18.
+- **How an L2 UNet starts**: `make(l2_init=...)`: `"first"` (leading heads, the default),
+  `"importance"` (the heads whose removal moves the original's output most, scored on recorded
+  calls: `doubler/importance.py`), `"fold"` (those, with each dropped head merged into the most
+  similar kept one), `"first-unaligned"` (the pre-fix slicing, for comparison). The choice is
+  written to `_doubler/selection.json` and used by distillation and stage 2.
+- `notebooks/doubler_kaggle_l2_init.ipynb`: the four starts on SD 1.5 (800 MB), each reported
+  at step 0 and after 1000 distillation steps. The notebook template gained `L2_INITS` and
+  `L2_STEP0`; its summary shows each run's first and last distillation loss.
+- docs/method.md, section 5b: the starts compared on the test bed.
+
 ## 0.3.0.dev6 (2026-12-05)
 
 After the fourth Kaggle run (SD 1.5 and SDXL L2 doubles at 300 MB, 600 steps, then stage 2):

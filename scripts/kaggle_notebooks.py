@@ -65,6 +65,9 @@ L2_STEPS = 600          # distillation steps per component (each with a second, 
 L2_REFINE = "auto"      # stage 2 for pipelines (the denoiser learns on its own pipeline's conditioning):
                         # "auto" when stage 1 leaves the prompt ignored, "always", or None
 L2_REFINE_STEPS = 600
+L2_INITS = ["first"]    # how each L2 UNet starts: "first" (leading heads), "importance" (heads that
+                        # matter most), "fold" (those, the dropped heads merged in); one double each
+L2_STEP0 = False        # also report each L2 double before distillation (its starting function)
 """),
     md(
         "## 2 · Install doubler\nPyTorch comes with the Kaggle image; doubler brings diffusers and transformers new enough for FLUX.2/3 and Qwen-Image. Run this cell before anything imports them."
@@ -182,8 +185,20 @@ def not_passed(report):
     return [f"{c['status']:4} {c['id']} {c['component'] or '.'}: {c['detail']}" for c in report["checks"]
             if c["status"] in ("fail", "warn") or (c["group"] == "behaviour" and c["status"] != "skip")]
 
+def l2_tag(init):
+    return "L2" if init == "first" else f"L2-{init}"
+
 def show(m, level, rec, d, t0):
     rec[level] = {"summary": d.report["summary"], "seconds": round(time.time() - t0), "not_passed": not_passed(d.report)}
+    extra = []
+    f = d.path / "_doubler" / "distillation.json"
+    if f.exists():  # the first step's loss is the starting function's error
+        extra += [f"distilled {x['component']}: loss {x['loss_first']:.3g} -> {x['loss_last']:.3g}"
+                  for x in json.loads(f.read_text()) if x.get("steps")]
+    f = d.path / "_doubler" / "selection.json"
+    if f.exists():
+        extra += [f"selection {c}: kept heads {v.get('kept_units')}" for c, v in json.loads(f.read_text()).items()]
+    rec[level]["not_passed"] = extra + rec[level]["not_passed"]
     print(f"=== {m['id']} {level}: {d.report['summary']} in {rec[level]['seconds']} s", flush=True)
     for line in rec[level]["not_passed"]:
         print("    " + line[:300])
@@ -203,7 +218,7 @@ for m in PLAN:
     t0, rec = time.time(), {"repo": m["repo"]}
     LOG[m["id"]] = rec
     have_stats = stats_ok(m)
-    need_l2 = MAKE_L2 and not (double_dir(m, "L2") / "fidelity.json").exists()
+    need_l2 = MAKE_L2 and not all((double_dir(m, l2_tag(i)) / "fidelity.json").exists() for i in L2_INITS)
     if have_stats and not need_l2:
         rec["stats"] = "ok (from an earlier run)"
         continue
@@ -231,27 +246,37 @@ for m in PLAN:
             rec["stats_s"] = round(time.time() - t0) - rec["download_s"]
             rec["nonfinite"] = {k: v["nonfinite"] for k, v in st["components"].items() if v.get("nonfinite")}
             rec["stats"] = "ok"
-        if need_l2:
-            t1 = time.time()
-            out = double_dir(m, "L2")
-            shutil.rmtree(out, ignore_errors=True)
-            print(f"\\n=== {m['id']}: L2 double ({L2_BUDGET}, {L2_MIN_LAYERS} layers per stack, {L2_STEPS} distillation steps)", flush=True)
-            try:
-                d = make(folder, level="L2", budget=L2_BUDGET, out=out, stats=str(stats_path(m)), device=DEVICE,
-                         min_layers=L2_MIN_LAYERS, distil_steps=L2_STEPS, teacher_dtype=m["stats_dtype"],
-                         offload=offload, variant=m["variant"])
-                show(m, "L2", rec, d, t1)
-                why = needs_refining(d.report) if L2_REFINE == "auto" else ("always" if L2_REFINE else None)
-                if why:
-                    rec["L2 stage 1"] = rec.pop("L2")
-                    print(f"\\n=== {m['id']}: L2 stage 2, the denoiser on its own pipeline's conditioning ({why})", flush=True)
-                    t2 = time.time()
-                    d = refine(out, folder, steps=L2_REFINE_STEPS, device=DEVICE, teacher_dtype=m["stats_dtype"],
-                               offload=offload, variant=m["variant"])
-                    show(m, "L2", rec, d, t2)
-            except Exception as ex:
-                rec["L2"] = {"error": f"{type(ex).__name__}: {ex}"}
-                traceback.print_exc()
+        for init in L2_INITS if need_l2 else []:
+            tag = l2_tag(init)
+            if (double_dir(m, tag) / "fidelity.json").exists():
+                continue
+            for steps in ([0] if L2_STEP0 else []) + [L2_STEPS]:
+                t1 = time.time()
+                label = f"{tag} step 0" if steps == 0 else tag
+                out = double_dir(m, tag + ("-step0" if steps == 0 else ""))
+                shutil.rmtree(out, ignore_errors=True)
+                print(f"\\n=== {m['id']}: {label} double ({L2_BUDGET}, {L2_MIN_LAYERS} layers per stack, "
+                      f"start {init!r}, {steps} distillation steps)", flush=True)
+                try:
+                    d = make(folder, level="L2", budget=L2_BUDGET, out=out, stats=str(stats_path(m)), device=DEVICE,
+                             min_layers=L2_MIN_LAYERS, distil_steps=steps, teacher_dtype=m["stats_dtype"],
+                             offload=offload, variant=m["variant"], l2_init=init)
+                    show(m, label, rec, d, t1)
+                    why = needs_refining(d.report) if L2_REFINE == "auto" else ("always" if L2_REFINE else None)
+                    if steps and why:
+                        rec[f"{label} stage 1"] = rec.pop(label)
+                        print(f"\\n=== {m['id']}: {label} stage 2, the denoiser on its own pipeline's conditioning ({why})", flush=True)
+                        t2 = time.time()
+                        d = refine(out, folder, steps=L2_REFINE_STEPS, device=DEVICE, teacher_dtype=m["stats_dtype"],
+                                   offload=offload, variant=m["variant"])
+                        show(m, label, rec, d, t2)
+                except Exception as ex:
+                    rec[label] = {"error": f"{type(ex).__name__}: {ex}"}
+                    traceback.print_exc()
+                finally:
+                    gc.collect()
+                    if CUDA:
+                        torch.cuda.empty_cache()
     except Exception as ex:
         rec["error"] = f"stats: {type(ex).__name__}: {ex}"
         traceback.print_exc()
@@ -261,7 +286,7 @@ for m in PLAN:
         gc.collect()
         if CUDA:
             torch.cuda.empty_cache()
-    print(f"=== {m['id']}: {json.dumps({k: v for k, v in rec.items() if k != 'L2'})}", flush=True)
+    print(f"=== {m['id']}: {json.dumps({k: v for k, v in rec.items() if not k.startswith('L2')})}", flush=True)
 '''),
     md(
         "## 6 · Doubles (GPU when there is one)\nAn L0 and an L1 double of each model with statistics, configs read from the Hub. Calibration and the report's measurements run on the GPU. Checks that do not pass are printed. With `MAKE_DOUBLES = False` this is skipped: the statistics are enough, doubles can be built anywhere (`doubler make --level L1 --stats ...`)."
@@ -299,7 +324,7 @@ for mid, rec in LOG.items():
         lines.append(f"- error: `{rec['error']}`")
     if rec.get("stats_s") is not None:
         lines.append(f"- statistics: {rec.get('stats')} ({rec.get('download_s')} s download, {rec['stats_s']} s run)")
-    for lv in ("L0", "L1", "L2 stage 1", "L2"):
+    for lv in [k for k, v in rec.items() if k.startswith("L") and isinstance(v, dict)]:
         if lv in rec and "error" in rec[lv]:
             lines.append(f"- {lv}: error `{rec[lv]['error']}`")
         elif lv in rec:
@@ -389,4 +414,39 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_l2_pipelines.ipynb",
+)
+
+L2_INIT = """
+# doubler on Kaggle: how an L2 UNet should start (SD 1.5)
+One question, one model: does an L2 double of SD 1.5 whose UNet keeps the heads that matter (`importance`), or keeps them and merges the dropped heads into them (`fold`), start closer to the original than one that keeps the leading heads (`first`), and does the difference survive distillation?
+
+For each start, the double (800 MB: SD 1.5's UNet at half its width, 4 of 8 heads per level) is made twice: **step 0** (inherited weights only, reported as they are) and after **1000 distillation steps** per component. No stage 2, so the starts are compared on equal terms. `first-unaligned` is `first` as doubler built it before 0.3.0.dev7, when 7 of SD 1.5's 12 up-block resnets read the wrong channels of their skip connections: it measures what that fix is worth.
+
+`importance` scores each of the 8 heads of each UNet width (320, 640, 1280) on the original: the channels the head makes are zeroed everywhere, and the change of the original's noise prediction and of what the prompt changes is measured on 24 recorded calls (`doubler/importance.py`). The double keeps the 4 that matter most.
+
+What to compare (summary): the behaviour checks (prompt agreement, prompt spread, CFG response) at step 0 and after 1000 steps, and each run's first distillation loss (the starting function's error against the original, relative per channel).
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All. About 1.5 hours.
+
+Output, in `/kaggle/working`: `doubler-l2-init.zip` with the statistics, the eight doubles' reports and configs (`doubles/sd15-l2*`: `fidelity.md`, `_doubler/selection.json`, `inheritance.json`, `distillation.json`) and `summary.md`. Send the zip back.
+"""
+write(
+    variant(
+        cells,
+        L2_INIT,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-init"'),
+            ('L2_BUDGET = "300MB"    ', 'L2_BUDGET = "800MB"    '),
+            ("L2_STEPS = 600         ", "L2_STEPS = 1000        "),
+            ('L2_REFINE = "auto"      ', "L2_REFINE = None        "),
+            (
+                'L2_INITS = ["first"]    ',
+                'L2_INITS = ["first-unaligned", "first", "importance", "fold"]\n                        ',
+            ),
+            ("L2_STEP0 = False        ", "L2_STEP0 = True         "),
+        ],
+    ),
+    "notebooks/doubler_kaggle_l2_init.ipynb",
 )

@@ -541,7 +541,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
             continue
         t_mod = teacher.modules[n]
         t_dtype = next(t_mod.parameters()).dtype
-        out.append(_train(n, t_mod, student.modules[n], calls, W, steps, lr, device, t_dtype,
+        out.append(_train(n, t_mod, student.modules[n], calls, selected(W, double_dir, n), steps, lr, device, t_dtype,
                           (n or ".") in taps, log, layers.get(n or "."), contrast,
                           stacks.get(n or "."), cond_W))  # fmt: skip
     del teacher
@@ -563,6 +563,20 @@ def _take_cond(kw: dict, other: dict) -> dict:
         ):
             out[k] = o
     return out
+
+
+def selected(W: Widths, double_dir, name: str) -> Widths:
+    """`W` with the channels `inherit` kept for component `name` (importance.py), if it chose."""
+    import json
+    from dataclasses import replace
+
+    f = Path(double_dir) / "_doubler" / "selection.json"
+    sel = (json.loads(f.read_text()) if f.is_file() else None) or {}
+    c = sel.get(name or ".") or {}
+    if not c.get("chosen") and not c.get("merged"):
+        return W
+    return replace(W, chosen={int(k): v for k, v in (c.get("chosen") or {}).items()},
+                   merged={int(k): v for k, v in (c.get("merged") or {}).items()})  # fmt: skip
 
 
 def _denoiser(target) -> str | None:
@@ -608,7 +622,7 @@ def refine(double_dir, source, spec: Spec | None = None, steps: int = 600, lr: f
         for n, m in student.modules.items()
         if n in teacher.modules
     }
-    W = widths_of(plan, configs)
+    W = selected(widths_of(plan, configs), double_dir, name)
     inh = double_dir / "_doubler" / "inheritance.json"
     stacks = {
         c["component"]: c.get("layers") or {}

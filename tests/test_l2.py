@@ -93,7 +93,7 @@ def test_width_rules():
     assert idx.tolist() == list(range(128)) and how == "width"
     idx, how = W.pick(3 * 768, 3 * 128)  # fused q, k, v: the leading channels of each
     assert idx.tolist() == list(range(128)) + list(range(768, 896)) + list(range(1536, 1664))
-    assert how == "3 parts"
+    assert how == "3 parts, width"
     idx, _ = W.pick(2048, 256)  # heads x head size, a pair of its own: whole heads
     assert idx.tolist() == list(range(256))
     # FLUX.2's fused attention + SwiGLU projection (3w + 2 x 3w) and its output projection
@@ -248,3 +248,76 @@ def test_l2_keeps_what_a_trained_original_learned(tmp_path):
         res[(lvl, steps)] = float(c["behaviour.perplexity"].split()[1])
     assert res[("L1", 0)] > 1e4
     assert res[("L2", 0)] < 100 and res[("L2", 150)] < 0.6 * res[("L2", 0)], res
+
+
+def test_unet_skips_are_cut_part_by_part():
+    """An up-block resnet reads hidden state and skip side by side (SD 1.5: 1920 = 1280 + 640):
+    each part keeps its own width's channels, not the leading ones of the sum."""
+    from diffusers import UNet2DConditionModel
+
+    from doubler.inherit import Widths, concat_parts, module_map
+
+    kw = dict(sample_size=8, cross_attention_dim=32, attention_head_dim=2, norm_num_groups=8)
+    o = UNet2DConditionModel(block_out_channels=(32, 64, 128, 128), layers_per_block=2, **kw)
+    d = UNet2DConditionModel(block_out_channels=(16, 32, 64, 64), layers_per_block=1, **kw)
+    mm, _ = module_map(o, d)
+    parts = concat_parts(o, d, mm)
+    # up block 1 (128 wide), its last resnet: 128 hidden + 64 skip; the double's last is resnet 1
+    assert mm["up_blocks.1.resnets.1"] == "up_blocks.1.resnets.2"
+    assert parts["up_blocks.1.resnets.1.conv1.weight"] == {1: [(128, 64), (64, 32)]}
+    assert parts["up_blocks.3.resnets.0.norm1.weight"] == {0: [(64, 32), (32, 16)]}
+    W = Widths()
+    W.pairs |= {(32, 16), (64, 32), (128, 64)}
+    from doubler.inherit import inherit_module
+
+    info = inherit_module(o, d, W)
+    assert info["how"].get("skip concatenation"), info["how"]
+    w = d.up_blocks[1].resnets[1].conv1.weight
+    ref = o.up_blocks[1].resnets[2].conv1.weight
+    assert torch.equal(w[:, :64], ref[:64, :64]) and torch.equal(w[:, 64:], ref[:64, 128:160])
+
+
+def test_folding_merged_channels_is_exact_for_duplicates():
+    """Channels that are copies of each other fold without changing the function: made channels
+    average, reading weights add."""
+    from doubler.inherit import _merge, _role
+
+    torch.manual_seed(0)
+    a, b = torch.nn.Linear(4, 3), torch.nn.Linear(3, 5)
+    big_a, big_b = torch.nn.Linear(4, 6), torch.nn.Linear(6, 5)
+    with torch.no_grad():  # channels 0..2 and their copies 3..5, each read with half the weight
+        big_a.weight[:] = torch.cat([a.weight, a.weight])
+        big_a.bias[:] = torch.cat([a.bias, a.bias])
+        big_b.weight[:] = torch.cat([b.weight, b.weight], 1) / 2
+        big_b.bias[:] = b.bias
+    x = torch.randn(7, 4)
+    assert torch.allclose(big_b(big_a(x)), b(a(x)), atol=1e-6)
+    cl = [[0, 3], [1, 4], [2, 5]]
+    wa = _merge(big_a.weight.data, 0, cl, _role("a.weight", 2, 0))
+    ba = _merge(big_a.bias.data, 0, cl, _role("a.bias", 1, 0))
+    wb = _merge(big_b.weight.data, 1, cl, _role("b.weight", 2, 1))
+    y = torch.nn.functional.linear(torch.nn.functional.linear(x, wa, ba), wb, big_b.bias)
+    assert torch.allclose(y, b(a(x)), atol=1e-5)
+    assert _role("attn1.to_q.weight", 2, 0) == "sum" and _role("attn1.to_k.weight", 2, 0) == "mean"
+
+
+@pytest.mark.parametrize("init", ["importance", "fold"])
+def test_l2_unet_heads_chosen_by_importance(init, tmp_path):
+    from doubler.calibrate import Spec, collect
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    st = collect(src, Spec(prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2),
+                 behaviour=True)  # fmt: skip
+    d = make(src, level="L2", budget="6MB", out=tmp_path / "d", stats=st, distil_steps=2, distil_prompts=2,
+             l2_init=init)  # fmt: skip
+    sel = json.loads((d.path / "_doubler/selection.json").read_text())["unet"]
+    key = "merged" if init == "fold" else "chosen"
+    assert sel[key] and all(
+        len(sel["scores"][w]) == int(w) // sel["units"][w][1] for w in sel["scores"]
+    )
+    inh = json.loads((d.path / "_doubler/inheritance.json").read_text())
+    unet = next(c for c in inh if c["component"] == "unet")
+    assert any(("folded" if init == "fold" else "chosen") in h for h in unet["how"]), unet["how"]
+    assert not [
+        c for c in d.report["checks"] if c["status"] == "fail" and c["group"] != "behaviour"
+    ]
