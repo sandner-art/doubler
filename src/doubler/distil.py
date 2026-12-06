@@ -231,10 +231,14 @@ def _swap(kw: dict, other: dict) -> dict | None:
             if sub is not None:
                 out[k], swapped = sub, True
         elif (
-            torch.is_tensor(v) and torch.is_tensor(o) and COND.search(k) and not NOT_COND.search(k)
+            torch.is_tensor(v)
+            and torch.is_tensor(o)
+            and COND.search(k)
+            and not NOT_COND.search(k)
+            and v.shape == o.shape
+            and not torch.equal(v, o)
         ):
-            if v.shape == o.shape and not torch.equal(v, o):
-                out[k], swapped = o, True
+            out[k], swapped = o, True
     return out if swapped else None
 
 

@@ -11,6 +11,7 @@ they hang in the sandbox regardless of the model.
 | GRADIENT's tiny models | all | 0 | 5 (torchao, checkout) |
 | L0 doubles | 333 | 24 | 5 |
 | L0 doubles, CI 2026-12-04 (GRADIENT with its new `test_step_counting.py`) | | 26 | 5 |
+| L0 doubles, CI 2026-12-06 (doubler 0.3.0.dev8) | | 26: the same tests | 5 |
 
 The failures are the useful part. None is a crash in a double; they fall into four groups. In
 the 2026-12-04 run the GGUF group (3) passes, and group 1 has grown by GRADIENT's new
