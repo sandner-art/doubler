@@ -289,9 +289,14 @@ def _subset(teacher: dict, prefix: str) -> dict:
     return {"stacks": stacks, "output": None}
 
 
-def _save(tgt: Target, plan: dict, out: Path) -> None:
-    """Write calibrated weights in the planned dtype; every other file stays as it was."""
+def _save(tgt: Target, plan: dict, out: Path, copy: bool = False) -> None:
+    """Write calibrated weights in the planned dtype; every other file stays as it was. With
+    `copy`, the modules themselves are left as they are (a checkpoint during training)."""
+    import copy as _copy
+
     for name, module in tgt.modules.items():
+        if copy:
+            module = _copy.deepcopy(module).cpu()
         comp = tgt.layout.components[name]
         dtype = plan["components"][name or "."]["dtype"]
         folder = out / comp.subfolder if comp.subfolder else out

@@ -200,6 +200,9 @@ def test_l2_pipelines_inherit_and_distil(name, tmp_path):
         d2 = refine(d.path, src, steps=4, prompts=2)
         r = json.loads((d.path / "_doubler/refinement.json").read_text())
         assert r["component"] == "unet" and r["calls"] > 0, r
+        assert r["kept"] in ("stage 1", "stage 2") and not (d.path / "_doubler/stage1").exists(), r
+        if r["kept"] == "stage 1":  # the report is stage 1's
+            assert json.loads((d.path / "fidelity.json").read_text()) == d2.report
         assert r["loss_last"] == r["loss_last"], r  # finite
         assert not [
             c for c in d2.report["checks"] if c["status"] == "fail" and c["group"] != "behaviour"
@@ -211,6 +214,25 @@ def test_distillation_prompts_are_doublers_or_your_own():
 
     assert len(set(prompts(40))) == 40  # doubler's own: the four behaviour prompts first
     assert prompts(["a red circle", "a cube"], 2) == ["a red circle", "a cube"] * 2
+
+
+def test_behaviour_score_rewards_agreement_and_ratios_near_one():
+    from doubler.distil import behaviour_score
+
+    def report(agreement, spread, cfg):
+        return {"checks": [
+            {"id": "behaviour.agreement", "group": "behaviour",
+             "detail": f"what each prompt changes in the final latents (8x8) agrees with the original: cosine {agreement}"},
+            {"id": "behaviour.prompt", "group": "behaviour",
+             "detail": f"prompts spread, relative to seeds: 0.1 (original 0.66, {spread}x)"},
+            {"id": "behaviour.cfg", "group": "behaviour",
+             "detail": f"guidance 1 moves the final latents: 0.1 (original 0.85, {cfg}x)"},
+        ]}  # fmt: skip
+
+    assert abs(behaviour_score(report(1.0, 1.0, 1.0)) - 3) < 1e-9
+    assert behaviour_score(report(0.16, 0.16, 0.13)) > behaviour_score(report(0.09, 0.09, 0.08))
+    assert abs(behaviour_score(report(0.0, 2.0, 0.5)) - 1.0) < 1e-9  # 2x too much as bad as half
+    assert behaviour_score({"checks": []}) is None
 
 
 def test_needs_refining_reads_the_behaviour_checks():
@@ -321,3 +343,30 @@ def test_l2_unet_heads_chosen_by_importance(init, tmp_path):
     assert not [
         c for c in d.report["checks"] if c["status"] == "fail" and c["group"] != "behaviour"
     ]
+
+
+def test_l2_learning_curve_checkpoints(tmp_path):
+    """Per-component steps; the denoiser saved and reported at each checkpoint."""
+    from doubler.calibrate import Spec, collect
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    st = collect(src, Spec(prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2),
+                 behaviour=True)  # fmt: skip
+    d = make(src, level="L2", budget="6MB", out=tmp_path / "d", stats=st, distil_prompts=2,
+             distil_steps={"unet": 4, "*": 2}, distil_checkpoints=[2, 4])  # fmt: skip
+    log = json.loads((d.path / "_doubler/distillation.json").read_text())
+    steps = {c["component"]: c["steps"] for c in log if "steps" in c}
+    assert steps["unet"] == 4 and all(v == 2 for k, v in steps.items() if k != "unet"), steps
+    curve = next(c for c in log if c["component"] == "unet")["checkpoints"]
+    assert [c["step"] for c in curve] == [2, 4] and all(
+        c["summary"] and c["behaviour"] for c in curve
+    )
+    for c in curve:
+        ck = d.path / c["path"]
+        assert (ck / "fidelity.json").is_file() and not (ck / "_doubler" / "checkpoints").exists()
+    # the last checkpoint is the double itself
+    import safetensors.torch as st_
+
+    a = st_.load_file(next((d.path / "unet").glob("*.safetensors")))
+    b = st_.load_file(next((d.path / curve[-1]["path"] / "unet").glob("*.safetensors")))
+    assert all(torch.equal(a[k], b[k]) for k in a)

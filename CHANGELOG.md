@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0.dev8 (2026-12-06)
+
+After the fifth and sixth Kaggle runs (SD 1.5 and SDXL at 800 MB, 3000 steps; SD 1.5's four
+L2 starts): the start changes little after 1000 steps; the UNet learns the prompt's effect
+slowly (contrast error 0.91 -> 0.86 in 1000 steps); stage 2 made both models worse.
+
+- **Stage 2 keeps the better stage**: `refine(keep="better")` (default) restores stage 1's
+  denoiser and report when stage 2 behaves less like the original
+  (`distil.behaviour_score`); `refinement.json` records both scores and which was kept.
+- **A learning curve**: `make(distil_checkpoints=[...])` saves and reports the whole double at
+  those denoiser steps (`_doubler/checkpoints/step-N`); `distil_steps` takes
+  ``{component: steps, "*": others}``.
+- **The loss, part by part**: `distillation.json` records output, blocks and the prompt
+  contrast of outputs and of blocks, first and last (`terms_first`, `terms_last`).
+  `make(distil_blocks=False)` leaves the block features out (on the test bed: worse).
+- `notebooks/doubler_kaggle_l2_long.ipynb`: SD 1.5's half-width UNet distilled for 15000 steps,
+  reported at 1000, 3000, 6000, 10000 and 15000. The template gained `L2_TE_STEPS` and
+  `L2_CHECKPOINTS`; the summary lists the loss parts and the curve.
+- docs/method.md, section 5b: the SD 1.5 starts and the loss parts.
+
 ## 0.3.0.dev7 (2026-12-05)
 
 - **Fix: UNet skip connections at L2.** An up-block resnet reads its hidden state and a skip

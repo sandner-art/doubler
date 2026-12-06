@@ -64,9 +64,10 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          out: str | Path | None = None, *, stats=None, seed: int = 0, dtype: str | None = None,
          revision: str | None = None, token: str | bool | None = None, min_layers: int = 2,
          statistics: bool = True, vocab: int | None = None, report: bool = True,
-         run: bool = True, device: str | None = None, distil_steps: int = 300,
+         run: bool = True, device: str | None = None, distil_steps: int | dict = 300,
          distil_lr: float = 3e-4, distil_prompts: int | Sequence[str] = 32, teacher_dtype: str = "auto",
-         variant: str | None = None, distil_contrast: float = 3.0,
+         variant: str | None = None, distil_contrast: float = 3.0, distil_blocks: bool = True,
+         distil_checkpoints: Sequence[int] = (),
          offload: bool | str = False, l2_init: str = "first") -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
@@ -88,7 +89,11 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
     distil_steps, distil_lr, distil_prompts: L2's distillation against the original (distil.py;
                 0 steps skips it; `distil_prompts`: how many of doubler's prompts, or your
                 own list); `variant` of the original's weight files (fp16...);
-                `distil_contrast`: weight of the loss on what prompts change (distil.contrast_loss).
+                `distil_contrast`: weight of the loss on what prompts change (distil.contrast_loss);
+                `distil_blocks`: match the denoiser's block features too (distil.block_losses);
+                `distil_steps` may be ``{component: steps, "*": others}``; `distil_checkpoints`:
+                steps at which the denoiser's double is saved and reported (a learning curve,
+                _doubler/checkpoints/step-N).
                 `teacher_dtype` and `offload` load the original for it, as `collect` does.
     l2_init:    how an L2 denoiser starts (importance.py): 'first' keeps the leading heads of each
                 width; 'importance' the heads whose removal changes the original's output most;
@@ -162,7 +167,16 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
         spec = Spec.from_dict(st["spec"]) if st is not None else Spec()
         d_log = distil(out, source, spec, steps=distil_steps, lr=distil_lr, device=device, dtype=teacher_dtype,
                        offload=offload, n_prompts=distil_prompts, seed=seed, variant=variant,
-                       contrast=distil_contrast)  # fmt: skip
+                       contrast=distil_contrast, blocks=distil_blocks, checkpoints=distil_checkpoints)  # fmt: skip
+        from .report import write_report as _write_report
+
+        for c in d_log:  # each checkpoint gets its own report: a learning curve
+            for ck in c.get("checkpoints", []):
+                r = _write_report(out / ck["path"], run=run, device=device)
+                ck["summary"] = r["summary"]
+                ck["behaviour"] = {
+                    x["id"]: x["detail"] for x in r["checks"] if x["group"] == "behaviour"
+                }
         replace_file(out / "_doubler" / "distillation.json", json.dumps(d_log, indent=1) + "\n")
     rep = None
     if report:
@@ -179,13 +193,19 @@ def _default_name(source: str | Path, level: str) -> str:
 
 def refine(double_dir, source, *, steps: int = 600, lr: float = 3e-4, prompts: int | Sequence[str] = 32, contrast: float = 3.0,
            device: str | None = None, teacher_dtype: str = "auto", offload: bool | str = False,
-           variant: str | None = None, run: bool = True) -> Double:  # fmt: skip
+           variant: str | None = None, run: bool = True, keep: str = "better") -> Double:  # fmt: skip
     """Stage 2 of an L2 double of a pipeline (distil.refine): its denoiser learns on what its own
-    pipeline feeds it. Writes _doubler/refinement.json and a new fidelity report."""
+    pipeline feeds it. Writes _doubler/refinement.json and a new fidelity report.
+
+    keep="better" (default) keeps stage 1's denoiser and report when stage 2 behaves less like
+    the original (`distil.behaviour_score`: on SD 1.5 and SDXL stage 2 lowered every measure);
+    keep="last" keeps stage 2 whatever it did."""
     import json
+    import shutil
 
     from .calibrate import load
     from .calibrate.drive import Spec
+    from .distil import behaviour_score
     from .distil import refine as _refine
     from .report import write_report
     from .snapshot import replace_file
@@ -193,8 +213,34 @@ def refine(double_dir, source, *, steps: int = 600, lr: float = 3e-4, prompts: i
     out = Path(double_dir)
     st = out / "_doubler" / "stats.json"
     spec = Spec.from_dict(load(st)["spec"]) if st.is_file() else Spec()
+    before = out / "fidelity.json"
+    old = json.loads(before.read_text()) if before.is_file() else None
+    saved = out / "_doubler" / "stage1"
+    if keep == "better" and old is not None:
+        shutil.rmtree(saved, ignore_errors=True)
+        saved.mkdir(parents=True)
+        for d in ("unet", "transformer"):
+            if (out / d).is_dir():
+                shutil.copytree(out / d, saved / d)
+        for f in ("fidelity.json", "fidelity.md"):
+            if (out / f).is_file():
+                shutil.copy2(out / f, saved / f)
     r = _refine(out, source, spec, steps=steps, lr=lr, device=device, dtype=teacher_dtype, offload=offload,
                 n_prompts=prompts, variant=variant, contrast=contrast)  # fmt: skip
-    replace_file(out / "_doubler" / "refinement.json", json.dumps(r, indent=1) + "\n")
     rep = write_report(out, run=run, device=device)
+    s1, s2 = (behaviour_score(old) if old else None), behaviour_score(rep)
+    r["score_stage1"], r["score_stage2"] = s1, s2
+    if keep == "better" and saved.is_dir() and s1 is not None and s2 is not None and s2 < s1:
+        for d in saved.iterdir():
+            if d.is_dir():
+                shutil.rmtree(out / d.name, ignore_errors=True)
+                shutil.copytree(d, out / d.name)
+            else:
+                shutil.copy2(d, out / d.name)
+        r["kept"] = "stage 1"
+        rep = old
+    else:
+        r["kept"] = "stage 2"
+    shutil.rmtree(saved, ignore_errors=True)
+    replace_file(out / "_doubler" / "refinement.json", json.dumps(r, indent=1) + "\n")
     return Double(path=out, plan=None, report=rep)

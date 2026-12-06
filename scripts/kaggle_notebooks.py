@@ -68,6 +68,9 @@ L2_REFINE_STEPS = 600
 L2_INITS = ["first"]    # how each L2 UNet starts: "first" (leading heads), "importance" (heads that
                         # matter most), "fold" (those, the dropped heads merged in); one double each
 L2_STEP0 = False        # also report each L2 double before distillation (its starting function)
+L2_TE_STEPS = None      # distillation steps of the other components when not L2_STEPS (the
+                        # denoiser always gets L2_STEPS)
+L2_CHECKPOINTS = []     # denoiser steps at which the L2 double is saved and reported (a learning curve)
 """),
     md(
         "## 2 · Install doubler\nPyTorch comes with the Kaggle image; doubler brings diffusers and transformers new enough for FLUX.2/3 and Qwen-Image. Run this cell before anything imports them."
@@ -185,6 +188,13 @@ def not_passed(report):
     return [f"{c['status']:4} {c['id']} {c['component'] or '.'}: {c['detail']}" for c in report["checks"]
             if c["status"] in ("fail", "warn") or (c["group"] == "behaviour" and c["status"] != "skip")]
 
+def brief(beh):
+    """Prompt agreement, prompt spread and CFG response from a report's behaviour checks."""
+    import re
+    get = lambda k, pat: (re.search(pat, beh.get(k, "")) or [None, "?"])[1]
+    return (f"agreement {get('behaviour.agreement', r'cosine ([-0-9.]+)')}, "
+            f"prompt {get('behaviour.prompt', r', ([0-9.]+x)')}, cfg {get('behaviour.cfg', r', ([0-9.]+x)')}")
+
 def l2_tag(init):
     return "L2" if init == "first" else f"L2-{init}"
 
@@ -193,8 +203,13 @@ def show(m, level, rec, d, t0):
     extra = []
     f = d.path / "_doubler" / "distillation.json"
     if f.exists():  # the first step's loss is the starting function's error
-        extra += [f"distilled {x['component']}: loss {x['loss_first']:.3g} -> {x['loss_last']:.3g}"
-                  for x in json.loads(f.read_text()) if x.get("steps")]
+        for x in json.loads(f.read_text()):
+            if not x.get("steps"):
+                continue
+            extra.append(f"distilled {x['component']}: {x['steps']} steps, loss {x['loss_first']:.3g} -> {x['loss_last']:.3g}"
+                         + "".join(f", {k} {v:.2f}" for k, v in (x.get("terms_last") or {}).items()))
+            for ck in x.get("checkpoints", []):  # the learning curve
+                extra.append(f"  step {ck['step']}: loss {ck['loss']:.3g}, {brief(ck.get('behaviour') or {})}")
     f = d.path / "_doubler" / "selection.json"
     if f.exists():
         extra += [f"selection {c}: kept heads {v.get('kept_units')}" for c, v in json.loads(f.read_text()).items()]
@@ -259,7 +274,10 @@ for m in PLAN:
                       f"start {init!r}, {steps} distillation steps)", flush=True)
                 try:
                     d = make(folder, level="L2", budget=L2_BUDGET, out=out, stats=str(stats_path(m)), device=DEVICE,
-                             min_layers=L2_MIN_LAYERS, distil_steps=steps, teacher_dtype=m["stats_dtype"],
+                             min_layers=L2_MIN_LAYERS, teacher_dtype=m["stats_dtype"],
+                             distil_steps=steps if not (steps and L2_TE_STEPS) else
+                             {"unet": steps, "transformer": steps, "*": L2_TE_STEPS},
+                             distil_checkpoints=L2_CHECKPOINTS if steps else [],
                              offload=offload, variant=m["variant"], l2_init=init)
                     show(m, label, rec, d, t1)
                     why = needs_refining(d.report) if L2_REFINE == "auto" else ("always" if L2_REFINE else None)
@@ -449,4 +467,35 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_l2_init.ipynb",
+)
+
+L2_LONG = """
+# doubler on Kaggle: the L2 UNet's learning curve (SD 1.5)
+One question, one model: does an L2 double of SD 1.5 (800 MB: the UNet at half its width) learn to follow its prompts if it trains long enough, or does it level off?
+
+So far, 1000 and 3000 distillation steps took its prompt agreement only to 0.15–0.18 (the original: 1.0), while its text encoder learned in 1000 steps; on the trained shapes test bed, 3000 steps were enough. Here the text encoder trains for 1000 steps and the UNet for **15000**, and the whole double is saved and reported at steps 1000, 3000, 6000, 10000 and 15000. The summary lists, per checkpoint, the loss and its parts (output, blocks, what prompts change at the output and at the blocks) and the behaviour checks (prompt agreement, prompt spread, CFG response). No stage 2.
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All. About 3.5 hours.
+
+Output, in `/kaggle/working`: `doubler-l2-long.zip` with the statistics, the double's and each checkpoint's reports and configs (`doubles/sd15-l2`, `doubles/sd15-l2/_doubler/checkpoints/step-N`) and `summary.md`. Send the zip back.
+"""
+write(
+    variant(
+        cells,
+        L2_LONG,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-long"'),
+            ('L2_BUDGET = "300MB"    ', 'L2_BUDGET = "800MB"    '),
+            ("L2_STEPS = 600         ", "L2_STEPS = 15000       "),
+            ('L2_REFINE = "auto"      ', "L2_REFINE = None        "),
+            ("L2_TE_STEPS = None      ", "L2_TE_STEPS = 1000      "),
+            (
+                "L2_CHECKPOINTS = []     ",
+                "L2_CHECKPOINTS = [1000, 3000, 6000, 10000, 15000]\n                        ",
+            ),
+        ],
+    ),
+    "notebooks/doubler_kaggle_l2_long.ipynb",
 )

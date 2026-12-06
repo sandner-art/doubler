@@ -392,6 +392,7 @@ def _encoder_calls(m, tok, n: int | Sequence[str], seed: int) -> list:
 def _train(
     name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None,
     contrast: float = 3.0, block_sels: dict | None = None, cond_W: Widths | None = None,
+    blocks: bool = True, on_step=None,
 ) -> dict:  # fmt: skip
     s_mod.train()
     s_mod.requires_grad_(True)
@@ -410,7 +411,15 @@ def _train(
     lm = "CausalLM" in type(s_mod).__name__  # next-token KL: no contrast needed
     c_first = c_last = None
 
-    pairs = block_pairs(t_mod, s_mod, block_sels)
+    pairs = block_pairs(t_mod, s_mod, block_sels) if blocks else []
+    terms_first: dict = {}
+    terms: dict = {}  # each part of the loss, smoothed: output, blocks, contrast of outputs, of blocks
+
+    def note(k, v):
+        v = float(v)
+        terms_first.setdefault(k, v)
+        terms[k] = v if k not in terms else 0.9 * terms[k] + 0.1 * v
+
     t_taps, s_taps = Taps(t_mod, [t for _, t in pairs]), Taps(s_mod, [s for s, _ in pairs])
 
     def run(args, kwargs):
@@ -429,8 +438,11 @@ def _train(
         if n == 0:
             return {"component": name, "skipped": "no comparable outputs"}
         loss = loss / n
+        note("output", loss.detach())
         if feats:  # every block of a denoiser, on the double's channels
-            loss = loss + sum(_nmse(ss, tt) for tt, ss in feats) / len(feats)
+            fl = sum(_nmse(ss, tt) for tt, ss in feats) / len(feats)
+            note("blocks", fl.detach())
+            loss = loss + fl
         if contrast and not lm and len(calls) > 1:
             j = (i * 7 + 1 + i // len(calls)) % len(calls)  # another call, varying with the epoch
             j = j if j != i % len(calls) else (j + 1) % len(calls)
@@ -441,12 +453,18 @@ def _train(
             if swapped is not None or _same_shapes((args, kwargs), (a2, k2)):
                 t2, s2, feats2 = run(a2, k2)
                 c, m = contrast_loss(t_out, s_out, t2, s2, W, leading, sels)
+                if m:
+                    note("contrast output", (c / m).detach())
+                cb_sum, mb_sum = 0.0, 0
                 for (ta, sa), (tb, sb) in zip(
                     feats, feats2, strict=False
                 ):  # what the prompt changes, per block
                     if ta.shape == tb.shape and sa.shape == sb.shape:
                         cb, mb = contrast_loss(ta, sa, tb, sb, W)
                         c, m = c + cb, m + mb
+                        cb_sum, mb_sum = cb_sum + float(cb.detach()), mb_sum + mb
+                if mb_sum:
+                    note("contrast blocks", cb_sum / mb_sum)
                 if m:
                     c = c / m
                     loss = loss + contrast * c
@@ -461,6 +479,8 @@ def _train(
         v = float(loss.detach())
         first = v if first is None else first
         last = v if last is None else 0.9 * last + 0.1 * v
+        if on_step is not None:
+            on_step(i + 1, {"loss": last, **terms})
     t_taps.close()
     s_taps.close()
     s_mod.eval()
@@ -469,13 +489,20 @@ def _train(
               steps, len(calls), first, last,
               f"{c_first:.3g} -> {c_last:.3g}" if c_first is not None else "-", time.time() - t0)  # fmt: skip
     return {"component": name or ".", "steps": steps, "calls": len(calls), "loss_first": first, "loss_last": last,
-            "contrast_first": c_first, "contrast_last": c_last, "contrast": contrast, "lr": lr}  # fmt: skip
+            "contrast_first": c_first, "contrast_last": c_last, "contrast": contrast, "lr": lr,
+            "blocks": bool(pairs), "terms_first": terms_first, "terms_last": terms}  # fmt: skip
 
 
-def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: float = 3e-4,
+def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300, lr: float = 3e-4,
            device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int | Sequence[str] = 32,
-           seed: int = 0, variant: str | None = None, contrast: float = 3.0) -> list:  # fmt: skip
-    """Distil a double (already inherited, inherit.py) from the original in `source` in place."""
+           seed: int = 0, variant: str | None = None, contrast: float = 3.0, blocks: bool = True,
+           checkpoints: Sequence[int] = ()) -> list:  # fmt: skip
+    """Distil a double (already inherited, inherit.py) from the original in `source` in place;
+    `blocks=False` leaves out the denoiser's block features (outputs and their contrast only).
+
+    `steps`: per component, a number or ``{component: steps, "*": the others}``. At each step in
+    `checkpoints` the denoiser's training stops to save the whole double as it then is in
+    ``_doubler/checkpoints/step-N`` (for a learning curve; `make` reports each)."""
     import json
 
     from .calibrate.fit import _save
@@ -541,9 +568,16 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int = 300, lr: f
             continue
         t_mod = teacher.modules[n]
         t_dtype = next(t_mod.parameters()).dtype
-        out.append(_train(n, t_mod, student.modules[n], calls, selected(W, double_dir, n), steps, lr, device, t_dtype,
-                          (n or ".") in taps, log, layers.get(n or "."), contrast,
-                          stacks.get(n or "."), cond_W))  # fmt: skip
+        k = n or "."
+        n_steps = steps if isinstance(steps, int) else int(steps.get(k, steps.get("*", 300)))
+        curve: list = []
+        on_step = None
+        if checkpoints and k in ("unet", "transformer"):
+            on_step = _checkpointer(student, plan, double_dir, set(checkpoints), curve)
+        out.append(_train(n, t_mod, student.modules[n], calls, selected(W, double_dir, n), n_steps, lr, device, t_dtype,
+                          k in taps, log, layers.get(k), contrast, stacks.get(k), cond_W, blocks, on_step))  # fmt: skip
+        if curve:
+            out[-1]["checkpoints"] = curve
     del teacher
     _save(student, plan, double_dir)
     log.info("L2: distilled in %.0f s", time.time() - t0)
@@ -563,6 +597,35 @@ def _take_cond(kw: dict, other: dict) -> dict:
         ):
             out[k] = o
     return out
+
+
+def _checkpointer(student, plan: dict, double_dir: Path, at: set, curve: list):
+    """A step callback that saves the whole double at the steps in `at` (distil checkpoints)."""
+    import shutil
+
+    from .calibrate.fit import _save
+
+    def on_step(i: int, terms: dict) -> None:
+        if i not in at:
+            return
+        ck = double_dir / "_doubler" / "checkpoints" / f"step-{i}"
+        shutil.rmtree(ck, ignore_errors=True)
+        shutil.copytree(
+            double_dir,
+            ck,
+            ignore=lambda d, names: ["checkpoints"] if Path(d).name == "_doubler" else [],
+        )
+        _save(student, plan, ck, copy=True)
+        curve.append(
+            {
+                "step": i,
+                "path": str(ck.relative_to(double_dir)),
+                **{k: float(v) for k, v in terms.items()},
+            }
+        )
+        log.info("L2: checkpoint at step %d: %s", i, ck)
+
+    return on_step
 
 
 def selected(W: Widths, double_dir, name: str) -> Widths:
@@ -717,6 +780,26 @@ def refine(double_dir, source, spec: Spec | None = None, steps: int = 600, lr: f
              time.time() - t0)  # fmt: skip
     return {"component": name, "steps": steps, "calls": len(pairs_), "loss_first": first, "loss_last": last,
             "contrast_first": c_first, "contrast_last": c_last, "contrast": contrast, "lr": lr}  # fmt: skip
+
+
+def behaviour_score(report: dict) -> float | None:
+    """One number for how a pipeline double behaves like its original, higher is better: prompt
+    agreement (cosine) plus how near 1x its prompt spread and CFG response are (each at most 1;
+    3 at best). None without behaviour checks."""
+    import re as _re
+
+    parts = []
+    for c in report.get("checks", []):
+        if c["id"] == "behaviour.agreement" and "final latents" in c["detail"]:
+            m = _re.search(r"cosine (-?[0-9.]+)", c["detail"])
+            if m:
+                parts.append(float(m[1]))
+        if c["id"] in ("behaviour.prompt", "behaviour.cfg"):
+            m = _re.search(r"\(original [0-9.e+-]+, ([0-9.]+)x", c["detail"])
+            if m and float(m[1]) > 0:
+                r = float(m[1])
+                parts.append(min(r, 1 / r))
+    return sum(parts) if parts else None
 
 
 def needs_refining(report: dict, agreement: float = 0.2, prompt: float = 0.25) -> str | None:

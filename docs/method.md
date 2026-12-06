@@ -500,6 +500,53 @@ CFG response, keeps the best CFG response after training at 33 MB, and does not 
 agreement. On this test bed, with 8 heads per width and 4 test prompts, the measures are noisy;
 the SD 1.5 notebook asks the same question with a real model. Neither selection is the default.
 
+On SD 1.5 (fifth and sixth Kaggle runs, 2026-12-06, 800 MB: the UNet at half its width, the
+text encoder 512 of 768 wide, 4 of 12 layers), agreement / spread / CFG and the UNet's loss:
+
+| Start | Step 0 | Step 0 loss | 1000 steps | last loss |
+|---|---|---|---|---|
+| first-unaligned (before) | -0.03 / 0.06x / 0.11x | 5.22 | **0.18** / 0.09x / 0.09x | 3.51 |
+| first (skips fixed) | -0.06 / 0.07x / 0.13x | **4.09** | 0.15 / 0.08x / 0.08x | 3.49 |
+| importance | 0.00 / 0.13x / 0.22x | 4.18 | 0.15 / 0.08x / 0.09x | 3.49 |
+| fold | -0.01 / **0.25x / 0.39x** | 4.48 | 0.13 / 0.07x / 0.07x | 3.57 |
+| first-unaligned, 3000 steps (run 5) | | | 0.16 / 0.16x / 0.13x | 3.06 |
+| the same + stage 2 | | | 0.09 / 0.09x / 0.08x | |
+
+- The skip fix lowers the starting error by a fifth (5.22 -> 4.09); after 1000 steps the four
+  starts end within 0.05 of each other in agreement and at the same loss.
+- Every start's prompt response points nowhere at step 0 (agreement -0.06 to 0.00). Folding's
+  larger spread and CFG response are a larger response in the wrong direction; distillation
+  shrinks it (0.25x -> 0.07x), as the loss should, and builds the right one slowly.
+- One head removed from the original, at one width, moves its output by about as much as the
+  output itself (scores 2.9 to 6.1, `selection.json`): every tensor of a width shares the
+  channels, so a head's channels are also an eighth of the residual stream at every block of
+  that width. Every head is critical, and choosing among them changes little.
+- The UNet learns slowly: its prompt contrast error falls from 0.91 to 0.86 in 1000 steps (0.77
+  after 3000), while the text encoder's falls from 0.86 to 0.11. Stage 2 lowered every measure
+  on both SD 1.5 and SDXL (run 5); it should not run without checking that it helped.
+
+So the start is not what holds the UNet back; the training is.
+
+**The loss, part by part** (0.3.0.dev8: `distillation.json` keeps each part's first and last
+value, `terms_first`, `terms_last`). On the test bed at 87 MB, 1000 steps:
+
+| Loss | output | blocks | prompt contrast, output | prompt contrast, blocks | agreement / spread / CFG |
+|---|---|---|---|---|---|
+| all parts (default) | 1.12 -> 0.12 | 1.18 -> 0.17 | 1.07 -> **0.66** | 1.48 -> 0.17 | **0.42** / 0.35x / 0.71x |
+| no block features | 1.12 -> 0.25 | | 1.07 -> 0.58 | | 0.35 / 0.13x / 0.90x |
+| no block features, contrast x10 | 1.12 -> 0.47 | | 1.07 -> 0.58 | | 0.31 / 0.10x / 0.94x |
+
+What the prompt changes in the output is the part learned slowest. Weighting it ten times as
+much, or leaving the block features out so that it is not averaged with a dozen block terms,
+does not make it learn faster, and the block features help the agreement: they stay.
+`notebooks/doubler_kaggle_l2_long.ipynb` asks whether SD 1.5's half-width UNet gets there with
+more steps: 15000, with the double saved and reported at 1000, 3000, 6000, 10000 and 15000
+(`make(distil_checkpoints=...)`; `distil_steps={"unet": 15000, "*": 1000}`).
+
+Stage 2 now keeps stage 1's denoiser and report when it behaves less like the original
+(`refine(keep="better")`, `distil.behaviour_score`: prompt agreement plus how near 1x the
+prompt spread and CFG response are).
+
 Next: layers chosen by output loss (LAPTOP-Diff) instead of evenly spaced; the mid block
 dropped and the text encoders kept whole before the UNet loses width; random conditioning
 (arXiv:2504.02011) with a large prompt pool instead of the two-prompt contrast; teacher outputs
