@@ -231,6 +231,21 @@ def _guided(args) -> int:
     return h if torch.equal(x[:h], x[h:]) else 0
 
 
+def guidance_loss(args, t_out, s_out, W: Widths, leading: bool = False, sels: list | None = None):
+    """For a guidance call, the double's squared error on the guidance direction (conditioned
+    minus unconditioned output) over the original's mean square, as a tensor (None for other
+    calls): the scale of `floor.noise_floor`'s "guidance", where SD 1.5 keeps prompt agreement
+    0.63 at 0.2 and 0.43 at 0.94."""
+    h = _guided(args)
+    if not h:
+        return None
+    for _k, tt, ss in _pairs(t_out, s_out, W, leading, sels):
+        if tt.ndim and tt.shape[0] == 2 * h and ss.shape == tt.shape:
+            d, dt = ss[h:].float() - ss[:h].float(), tt[h:].float() - tt[:h].float()
+            return ((d - dt) ** 2).mean() / (dt**2).mean().clamp_min(1e-12)
+    return None
+
+
 @torch.no_grad()
 def guidance_error(
     args, t_out, s_out, W: Widths, leading: bool = False, sels: list | None = None
@@ -426,7 +441,7 @@ def _encoder_calls(m, tok, n: int | Sequence[str], seed: int) -> list:
 def _train(
     name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None,
     contrast: float = 3.0, block_sels: dict | None = None, cond_W: Widths | None = None,
-    blocks: bool = True, on_step=None, schedule: str = "cosine",
+    blocks: bool = True, on_step=None, schedule: str = "cosine", guidance: float = 0.0,
 ) -> dict:  # fmt: skip
     s_mod.train()
     s_mod.requires_grad_(True)
@@ -478,9 +493,11 @@ def _train(
         loss = loss / n
         note("output", loss.detach())
         if not lm:
-            ge = guidance_error(args, t_out, s_out, W, leading, sels)
-            if ge is not None:
-                note("guidance", ge)
+            gl = guidance_loss(args, t_out, s_out, W, leading, sels)
+            if gl is not None:
+                note("guidance", gl.detach())
+                if guidance:
+                    loss = loss + guidance * gl
         if feats:  # every block of a denoiser, on the double's channels
             fl = sum(_nmse(ss, tt) for tt, ss in feats) / len(feats)
             note("blocks", fl.detach())
@@ -538,7 +555,7 @@ def _train(
 def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300, lr: float = 3e-4,
            device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int | Sequence[str] = 32,
            seed: int = 0, variant: str | None = None, contrast: float = 3.0, blocks: bool = True,
-           checkpoints: Sequence[int] = (), schedule: str = "cosine") -> list:  # fmt: skip
+           checkpoints: Sequence[int] = (), schedule: str = "cosine", guidance: float = 0.0) -> list:  # fmt: skip
     """Distil a double (already inherited, inherit.py) from the original in `source` in place;
     `blocks=False` leaves out the denoiser's block features (outputs and their contrast only).
 
@@ -618,7 +635,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300
             on_step = _checkpointer(student, plan, double_dir, set(checkpoints), curve)
         out.append(_train(n, t_mod, student.modules[n], calls, selected(W, double_dir, n), n_steps, lr, device, t_dtype,
                           k in taps, log, layers.get(k), contrast, stacks.get(k), cond_W, blocks, on_step,
-                          schedule))  # fmt: skip
+                          schedule, guidance))  # fmt: skip
         if curve:
             out[-1]["checkpoints"] = curve
     del teacher

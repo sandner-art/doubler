@@ -576,7 +576,47 @@ and the behaviour of the noisy original against the clean one. The trained shape
 | 0.3 | 0.49 | 5.4 | 47 | 0.20 | 1.48x | 0.97x |
 
 The guidance direction is the fragile part: at 5 % output error its error is 1.85, four times
-the prompt contrast's. `notebooks/doubler_kaggle_floor.ipynb` measures the same on SD 1.5 and
+the prompt contrast's.
+
+SD 1.5 and SDXL (eighth Kaggle run, 2026-12-07, an interactive session; 256 px, 8 PNDM steps
+for SD 1.5):
+
+| Noise | SD 1.5: output / contrast / guidance | agreement | SDXL: output / contrast / guidance | agreement |
+|---|---|---|---|---|
+| 0.003 | 0.00006 / 0.0015 / 0.002 | 0.87 | 0.00004 / 0.011 / 0.003 | 0.97 |
+| 0.01 | 0.0006 / 0.018 / 0.022 | 0.78 | 0.0005 / 0.020 / 0.016 | 0.82 |
+| 0.03 | 0.0057 / 0.14 / 0.21 | 0.63 | 0.0040 / 0.11 / 0.12 | 0.69 |
+| 0.1 | 0.066 / 0.95 / 0.94 | 0.43 | 0.045 / 0.60 / 0.82 | 0.19 |
+| 0.3 | 0.52 / 3.2 / 3.6 | 0.03 | 0.26 / 2.4 / 2.2 | -0.07 |
+
+Agreement is a sensitive measure: errors far below anything a double reaches already cost a
+tenth of it (SD 1.5: 0.87 at 0.006 % output error), and it falls slowly over two decades of
+error before it collapses. The 15000-step double of SD 1.5 (output 0.03, contrast 0.57 in
+training) sits between the 0.03 and 0.1 rows, where noise of the same size leaves agreement
+0.43 to 0.63; it has 0.10. Its errors are not like noise, or they are larger where it runs than
+where it is trained.
+
+**Where it runs** (`doubler.floor.drift`, 0.3.0.dev10): both pipelines run the same prompts
+and seeds, their denoiser calls pair up in order, and each pair is measured twice: on the
+original's latents (each model with its own text conditioning) and on the double's own
+latents; with how far apart the latents are at each step. The trained shapes test bed, 87 MB,
+1000 steps: output error 0.12 on the original's latents, 0.23 on its own; guidance 1.97 and
+1.85; the latents 0.64 of the original's norm apart after the first step and 2.7 after the
+last. `notebooks/doubler_kaggle_drift.ipynb` measures the 15000-step SD 1.5 double and its
+checkpoints from that run's output (Add Input).
+
+**A loss on the guidance direction** (`make(distil_guidance=w)`, on the noise floor's scale,
+`distil.guidance_loss`), test bed, 87 MB, 1000 steps:
+
+| Weight | agreement / spread / CFG | output | guidance | latents apart at the end |
+|---|---|---|---|---|
+| 0 | **0.42** / 0.35x / 0.71x | **0.12** | 2.10 | 2.7 |
+| 3 | 0.33 / 0.23x / 0.34x | 0.41 | 0.68 | 3.2 |
+| 10 | 0.26 / 0.17x / 0.35x | 0.79 | 0.68 | 4.5 |
+
+It moves the error from the guidance direction to the rest of the output, and agreement falls:
+at this width and number of steps the double's error is redistributed, not reduced. The loss is
+off by default (`distil_guidance=0`; the guidance error is still logged). `notebooks/doubler_kaggle_floor.ipynb` measures the same on SD 1.5 and
 SDXL (half an hour); distillation now logs the guidance error too (`terms_last["guidance"]`),
 so a double's per-call errors can be read against the floor's. A long run can keep its learning
 rate (`make(distil_schedule="constant")`) so that its checkpoints are comparable.

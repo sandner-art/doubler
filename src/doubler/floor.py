@@ -129,3 +129,112 @@ def _flat(cmp: dict) -> dict:
         if k in r and r[k].get("original"):
             out[k] = r[k]["double"] / r[k]["original"]
     return out
+
+
+@torch.no_grad()
+def drift(double_dir, source, spec=None, n_prompts: int = 8, n_calls: int = 48, device: str | None = None,
+          dtype: str = "auto", offload: bool | str = False, variant: str | None = None, seed: int = 0) -> dict:  # fmt: skip
+    """Per-call errors of a pipeline double's denoiser where it runs, against the original's.
+
+    Distillation measures each call on the original's path: the original's latents, the
+    original's text conditioning cut to the double's channels. In use the double runs on its own
+    path: its own text encoders' conditioning and its own latents, which drift from the
+    original's step by step. Both pipelines run the same prompts and seeds and their denoiser
+    calls pair up in order (as in stage 2); for each pair, the double and the original get the
+    same latents, each with its own conditioning. Returns, per path ("original's latents",
+    "double's latents"), the mean output, prompt-contrast and guidance errors (on the scale of
+    the distillation loss and `noise_floor`), and how far the double's latents are from the
+    original's at each step of the first prompt (relative distance)."""
+    from pathlib import Path
+
+    from .calibrate.drive import Spec
+    from .calibrate.stats import Target
+    from .distil import (
+        Recorder,
+        _denoiser,
+        _guided,
+        _map,
+        _nmse,
+        _outputs,
+        _swap,
+        _take_cond,
+        _to,
+        prompts,
+    )
+
+    spec = spec or Spec()
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    t0 = time.time()
+    teacher = Target(source, dtype=dtype, device=device, offload=offload, variant=variant)
+    student = Target(Path(double_dir), dtype="float32", device=device)
+    name = _denoiser(student) if student.pipe is not None else None
+    if name is None or teacher.pipe is None or name not in teacher.modules:
+        raise ValueError("drift: two diffusion pipelines with the same denoiser are needed")
+    run = Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps, seed=seed,
+               images=spec.images)  # fmt: skip
+    calls = {}
+    for who, tgt in (("original", teacher), ("double", student)):
+        rec = Recorder(tgt.modules[name], 4 * n_prompts * spec.behaviour_steps)
+        try:
+            torch.manual_seed(seed)
+            tgt.drive(run)
+        finally:
+            rec.close()
+        calls[who] = rec.calls
+    n = min(len(calls["original"]), len(calls["double"]))
+    pairs = list(zip(calls["original"][:n], calls["double"][:n], strict=True))
+    per_run = max(1, n // n_prompts)  # one picture per prompt
+    lat = []
+    for (ta, _), (sa, _) in pairs[:per_run]:
+        x, y = ta[0].float(), sa[0].float()
+        lat.append(float((y - x).norm() / x.norm().clamp_min(1e-12)))
+    if len(pairs) > n_calls:
+        pairs = [pairs[round(i * (len(pairs) - 1) / (n_calls - 1))] for i in range(n_calls)]
+    t_mod, s_mod = teacher.modules[name], student.modules[name]
+    to_t, to_s = _to(device, next(t_mod.parameters()).dtype), _to(device, torch.float32)
+
+    def first(y):
+        return next(iter(_outputs(y).values())).float()
+
+    def S(a, kw):
+        return first(s_mod(*_map(a, to_s), **_map(kw, to_s)))
+
+    def T(a, kw):
+        return first(t_mod(*_map(a, to_t), **_map(kw, to_t)))
+
+    def partner(i):  # the next call with other conditioning (another prompt)
+        sk = pairs[i][1][1]
+        for k in range(1, len(pairs)):
+            j = (i + k) % len(pairs)
+            if _swap(sk, pairs[j][1][1]) is not None:
+                return j
+        return None
+
+    out = {}
+    for path in ("original's latents", "double's latents"):
+        e_out, e_con, e_gui = [], [], []
+        for i, ((ta, tk), (sa, sk)) in enumerate(pairs):
+            if path == "original's latents":
+                a, s_kw, t_kw = ta, _take_cond(tk, sk), tk
+            else:
+                a, s_kw, t_kw = sa, sk, _take_cond(sk, tk)
+            y, b = S(a, s_kw), T(a, t_kw)
+            e_out.append(float(_nmse(y, b)))
+            h = _guided(a)
+            if h:
+                d, db = y[h:] - y[:h], b[h:] - b[:h]
+                e_gui.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))
+            j = partner(i)
+            if j is not None:
+                (_, tk2), (_, sk2) = pairs[j]
+                y2, b2 = S(a, _take_cond(s_kw, sk2)), T(a, _take_cond(t_kw, tk2))
+                d, db = y - y2, b - b2
+                e_con.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))
+        out[path] = {
+            "output": sum(e_out) / len(e_out),
+            "contrast output": sum(e_con) / len(e_con) if e_con else None,
+            "guidance": sum(e_gui) / len(e_gui) if e_gui else None,
+        }
+    del teacher, student
+    return {"denoiser": name, "calls": len(pairs), "latent distance": lat, "seconds": round(time.time() - t0),
+            **out}  # fmt: skip

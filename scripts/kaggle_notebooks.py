@@ -74,6 +74,9 @@ L2_CHECKPOINTS = []     # denoiser steps at which the L2 double is saved and rep
 L2_SCHEDULE = "cosine"  # learning rate: "cosine" (to zero at the last step) or "constant"
 NOISE_FLOOR = []        # noise sizes for the original's denoiser weights (doubler.floor): what per-call
                         # error the behaviour measures tolerate, e.g. [0.003, 0.01, 0.03, 0.1, 0.3]
+DRIFT = False           # per-call errors of each L2 double (and its checkpoints) where it runs (floor.drift)
+L2_FROM = ""            # a folder of earlier doubles to measure instead of making new ones: a notebook's
+                        # output added with Add Input (searched for doubles/<id>-l2*), or "" for none
 """),
     md(
         "## 2 · Install doubler\nPyTorch comes with the Kaggle image; doubler brings diffusers and transformers new enough for FLUX.2/3 and Qwen-Image. Run this cell before anything imports them."
@@ -183,6 +186,25 @@ LOG = {}
 def stats_path(m):
     return WORK / "stats" / f"{m['id']}.stats.json"
 
+def drift_targets(m):
+    """L2 doubles of this model with weights: from L2_FROM, else those made here; with checkpoints."""
+    roots = sorted(Path(L2_FROM).glob(f"**/doubles/{m['id']}-l2*")) if L2_FROM else \
+        [double_dir(m, l2_tag(i)) for i in L2_INITS]
+    out = []
+    for r in roots:
+        if not (r / "_doubler" / "plan.json").exists() or r.name.endswith("-step0"):
+            continue
+        cks = sorted((r / "_doubler" / "checkpoints").glob("step-*"), key=lambda c: int(c.name.split("-")[1]))
+        out += [(f"{r.name} {c.name}", c) for c in cks] + [(r.name, r)]
+    return [(n, d) for n, d in out if any(d.glob("*/*.safetensors"))]
+
+def drift_line(r):
+    f = lambda v: "?" if v is None else f"{v:.3g}"
+    parts = [f"{p}: output {f(r[p]['output'])}, contrast {f(r[p]['contrast output'])}, guidance {f(r[p]['guidance'])}"
+             for p in ("original's latents", "double's latents")]
+    lat = " ".join(f"{x:.2f}" for x in r["latent distance"])
+    return f"{r['double']}: " + "; ".join(parts) + f"; latents apart per step {lat}"
+
 def floor_path(m):
     return WORK / "stats" / f"{m['id']}.floor.json"
 
@@ -247,7 +269,10 @@ for m in PLAN:
     have_stats = stats_ok(m)
     need_l2 = MAKE_L2 and not all((double_dir(m, l2_tag(i)) / "fidelity.json").exists() for i in L2_INITS)
     need_floor = bool(NOISE_FLOOR) and not floor_path(m).exists()
-    if have_stats and not need_l2 and not need_floor:
+    need_drift = DRIFT and bool(L2_FROM) and bool(drift_targets(m))
+    if DRIFT and L2_FROM and not need_drift:
+        print(f"=== {m['id']}: no L2 double with weights under {L2_FROM} (Add Input: the notebook whose output has them)")
+    if have_stats and not need_l2 and not need_floor and not need_drift:
         rec["stats"] = "ok (from an earlier run)"
         continue
     folder = None
@@ -321,6 +346,25 @@ for m in PLAN:
                     gc.collect()
                     if CUDA:
                         torch.cuda.empty_cache()
+        if DRIFT:
+            from doubler.floor import drift
+            for label, dd in drift_targets(m):
+                print(f"=== {m['id']}: drift of {label}", flush=True)
+                try:
+                    r = drift(dd, folder, SPEC, dtype=m["stats_dtype"], device=DEVICE, offload=offload,
+                              variant=m["variant"])
+                    r["double"] = label
+                    rec.setdefault("drift", []).append(r)
+                    print("    " + drift_line(r), flush=True)
+                except Exception as ex:
+                    rec.setdefault("drift", []).append({"double": label, "error": f"{type(ex).__name__}: {ex}"})
+                    traceback.print_exc()
+                finally:
+                    gc.collect()
+                    if CUDA:
+                        torch.cuda.empty_cache()
+            if rec.get("drift"):
+                (WORK / "stats" / f"{m['id']}.drift.json").write_text(json.dumps(rec["drift"], indent=1))
     except Exception as ex:
         rec["error"] = f"stats: {type(ex).__name__}: {ex}"
         traceback.print_exc()
@@ -373,6 +417,9 @@ for mid, rec in LOG.items():
         lines += [f"  - {floor_line(r)}" for r in rec["floor"]]
     if rec.get("floor_error"):
         lines.append(f"- noise floor: error `{rec['floor_error']}`")
+    if rec.get("drift"):
+        lines.append("- drift (per-call errors on the original's latents and on the double's own, each with its own conditioning):")
+        lines += [f"  - {r['double']}: error `{r['error']}`" if "error" in r else f"  - {drift_line(r)}" for r in rec["drift"]]
     for lv in [k for k, v in rec.items() if k.startswith("L") and isinstance(v, dict)]:
         if lv in rec and "error" in rec[lv]:
             lines.append(f"- {lv}: error `{rec[lv]['error']}`")
@@ -557,4 +604,32 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_floor.ipynb",
+)
+
+DRIFT_NB = """
+# doubler on Kaggle: where the L2 double of SD 1.5 goes wrong (drift)
+The 15000-step L2 double of SD 1.5 (`doubler_kaggle_l2_long`) matched each of the original's UNet calls to 3 % in training. The noise floor (`doubler_kaggle_floor`) says that errors of that size, spread like noise, would leave prompt agreement near 0.5; the double has 0.10. Training measures each call on the original's path: the original's latents and the original's text conditioning. In use the double runs on its own: its own text encoder (cut to 512 of 768 wide, 4 of 12 layers) and its own latents, which drift from the original's step by step.
+
+This notebook measures the double, and each of its checkpoints, where it runs (`doubler.floor.drift`): per-call errors (output, prompt contrast, guidance direction) on the **original's latents with the double's own conditioning**, then on **the double's own latents**, and how far the double's latents are from the original's at each step. If the first are already far above the training errors, the text encoder is what loses the prompt; if only the second, it is the drift. Nothing is trained.
+
+**Before running:** Add Input (right panel) → Your Work → the notebook that made the double (`doubler_kaggle_l2_long`), so that its output, with the weights, is under `/kaggle/input`. Without it the notebook stops with a note.
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All (or run all in an interactive session). About 20 minutes.
+
+Output, in `/kaggle/working`: `doubler-drift.zip` with `stats/sd15.drift.json` and `summary.md`. Send the summary back.
+"""
+write(
+    variant(
+        cells,
+        DRIFT_NB,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ("MAKE_L2 = True ", "MAKE_L2 = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-drift"'),
+            ("DRIFT = False ", "DRIFT = True  "),
+            ('L2_FROM = ""  ', 'L2_FROM = "/kaggle/input"'),
+        ],
+    ),
+    "notebooks/doubler_kaggle_drift.ipynb",
 )

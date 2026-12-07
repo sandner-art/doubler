@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0.dev10 (2026-12-07)
+
+After the eighth Kaggle run (the noise floor of SD 1.5 and SDXL): noise that leaves SD 1.5's
+UNet calls 0.6 % off keeps prompt agreement 0.63, 6.6 % keeps 0.43; the 15000-step double, at
+3 % per call in training, has 0.10.
+
+- **Drift** (`doubler.floor.drift`): a pipeline double's per-call errors where it runs, on the
+  original's latents and on its own, each model with its own conditioning, and how far its
+  latents are from the original's at each step.
+- **A guidance-direction loss** (`make(distil_guidance=w)`, `distil.guidance_loss`, on the
+  noise floor's scale). On the test bed it trades output error for guidance error and lowers
+  agreement (0.42 -> 0.33 at weight 3); off by default.
+- `notebooks/doubler_kaggle_drift.ipynb`: drift of the 15000-step SD 1.5 double and its
+  checkpoints, read from that run's output (Add Input); no training. The template gained
+  `DRIFT` and `L2_FROM`.
+- docs/method.md, section 5b: the noise floor of SD 1.5 and SDXL, drift, the guidance loss.
+
 ## 0.3.0.dev9 (2026-12-07)
 
 After the seventh Kaggle run (SD 1.5's half-width UNet for 15000 steps): per call the double

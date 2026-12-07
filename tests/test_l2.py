@@ -406,3 +406,28 @@ def test_training_logs_the_guidance_error_and_keeps_a_constant_rate(tmp_path):
         if c["component"] == "unet"
     )
     assert "guidance" in u["terms_last"] and u["terms_last"]["guidance"] >= 0
+
+
+def test_drift_measures_a_double_where_it_runs(tmp_path):
+    from doubler.calibrate import Spec, collect
+    from doubler.floor import drift
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    spec = Spec(
+        prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2
+    )
+    st = collect(src, spec, behaviour=True)
+    d = make(src, level="L2", budget="6MB", out=tmp_path / "d", stats=st, distil_prompts=2, distil_steps=2,
+             distil_guidance=1.0)  # fmt: skip
+    r = drift(d.path, src, spec, n_prompts=3, n_calls=8)
+    assert (
+        r["denoiser"] == "unet"
+        and r["latent distance"][0] == 0.0
+        and len(r["latent distance"]) >= 2
+    )
+    for p in ("original's latents", "double's latents"):
+        assert (
+            r[p]["output"] > 0
+            and r[p]["guidance"] is not None
+            and r[p]["contrast output"] is not None
+        )
