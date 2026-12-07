@@ -543,6 +543,44 @@ does not make it learn faster, and the block features help the agreement: they s
 more steps: 15000, with the double saved and reported at 1000, 3000, 6000, 10000 and 15000
 (`make(distil_checkpoints=...)`; `distil_steps={"unet": 15000, "*": 1000}`).
 
+**The learning curve** (seventh Kaggle run, 2026-12-07; SD 1.5 at 800 MB, the text encoder
+1000 steps, the UNet 15000, cosine learning rate from 3e-4 to 0; 2.8 hours on a T4):
+
+| UNet step | output error | prompt contrast, output | prompt contrast, blocks | agreement | spread | CFG |
+|---|---|---|---|---|---|---|
+| 1000 | 0.23 | 0.99 | 0.91 | 0.12 | 0.13x | 0.11x |
+| 3000 | 0.16 | 0.97 | 0.83 | 0.07 | 0.10x | 0.09x |
+| 6000 | 0.08 | 0.82 | 0.74 | 0.12 | 0.29x | 0.24x |
+| 10000 | 0.06 | 0.62 | 0.63 | 0.11 | 0.32x | 0.32x |
+| 15000 | 0.03 | 0.57 | 0.64 | 0.10 | 0.42x | 0.48x |
+
+Per call the double keeps learning: its output error falls to 3 %, its error on what a prompt
+changes from 0.99 to 0.57 and still falling when the learning rate reached zero; its prompt
+spread and CFG response grow fourfold. Its prompt agreement does not move. The prompt's effect
+is a small part of each prediction, classifier-free guidance multiplies it by 7.5 and the sampler
+compounds it over 8 PNDM steps (the original's own trajectory at 256 px oscillates: distance to
+its end 0.85 at step 5, 0.81 at step 7), so a few per cent per call may be far too much.
+
+**The noise floor** (`doubler.floor.noise_floor`, 0.3.0.dev9) asks the original: its denoiser's
+weights get Gaussian noise of a given size relative to each tensor's spread, and for each size
+it reports the per-call errors on the distillation loss's scale (`output`, `contrast output`,
+and `guidance`: the error on the conditioned-minus-unconditioned output that guidance scales)
+and the behaviour of the noisy original against the clean one. The trained shapes test bed:
+
+| Noise | output | prompt contrast | guidance | agreement | spread | CFG |
+|---|---|---|---|---|---|---|
+| 0.003 | 0.000 | 0.000 | 0.001 | 1.00 | 1.01x | 1.01x |
+| 0.01 | 0.000 | 0.003 | 0.012 | 0.99 | 1.00x | 0.99x |
+| 0.03 | 0.005 | 0.029 | 0.13 | 0.91 | 1.06x | 1.06x |
+| 0.1 | 0.048 | 0.41 | 1.85 | 0.41 | 1.05x | 1.06x |
+| 0.3 | 0.49 | 5.4 | 47 | 0.20 | 1.48x | 0.97x |
+
+The guidance direction is the fragile part: at 5 % output error its error is 1.85, four times
+the prompt contrast's. `notebooks/doubler_kaggle_floor.ipynb` measures the same on SD 1.5 and
+SDXL (half an hour); distillation now logs the guidance error too (`terms_last["guidance"]`),
+so a double's per-call errors can be read against the floor's. A long run can keep its learning
+rate (`make(distil_schedule="constant")`) so that its checkpoints are comparable.
+
 Stage 2 now keeps stage 1's denoiser and report when it behaves less like the original
 (`refine(keep="better")`, `distil.behaviour_score`: prompt agreement plus how near 1x the
 prompt spread and CFG response are).

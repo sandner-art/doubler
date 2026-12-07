@@ -1,0 +1,131 @@
+"""How much per-call error a pipeline's behaviour measures tolerate (0.3.0.dev9).
+
+An L2 double of SD 1.5 distilled for 15000 steps matched each of the original's UNet calls to 3 %
+(relative per channel) and what a prompt changes in a call to 0.57 (relative squared error), and
+its prompt agreement stayed at 0.10. Is that a double that has not learned, or a measure that a
+few per cent per call already destroys (classifier-free guidance multiplies the conditioned part
+of the prediction by its scale, and the sampler compounds it over its steps)?
+
+`noise_floor` answers it on the original itself: its denoiser's weights get Gaussian noise of a
+given size relative to each tensor's spread, and for each size it reports the per-call errors on
+the scale of distillation's loss parts (`output`, `contrast output`, `guidance`: what the prompt
+changes against the empty prompt) and the behaviour measures of the noisy original against the
+clean one (prompt agreement, prompt spread, CFG response). A double with the same per-call errors
+can expect about the same agreement.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+
+import torch
+
+log = logging.getLogger("doubler")
+
+
+@torch.no_grad()
+def call_errors(model, ref_outs: list, calls: list, device, dtype) -> dict:
+    """Per-call errors of `model` against reference outputs of the same calls: output (as
+    distillation's), prompt contrast (each call against the next call's conditioning) and the
+    guidance direction (conditioned minus unconditioned half of a guidance call)."""
+    from .distil import _guided, _map, _nmse, _outputs, _swap, _to
+
+    to = _to(device, dtype)
+
+    def first(y):
+        return next(iter(_outputs(y).values())).float()
+
+    out, con, gui = [], [], []
+    for i, ((a, kw), (b, bs)) in enumerate(zip(calls, ref_outs, strict=True)):
+        y = first(model(*_map(a, to), **_map(kw, to)))
+        out.append(float(_nmse(y, b)))
+        h = _guided(a)
+        if h:
+            d, db = y[h:] - y[:h], b[h:] - b[:h]
+            gui.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))
+        sw = _swap(kw, calls[(i + 1) % len(calls)][1])
+        if sw is not None and bs is not None:
+            ys = first(model(*_map(a, to), **_map(sw, to)))
+            d, db = y - ys, b - bs
+            con.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))
+
+    def mean(v):
+        return sum(v) / len(v) if v else None
+
+    return {"output": mean(out), "contrast output": mean(con), "guidance": mean(gui)}
+
+
+def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), device: str | None = None,
+                dtype: str = "auto", offload: bool | str = False, variant: str | None = None,
+                seed: int = 0, n_calls: int = 24) -> dict:  # fmt: skip
+    """Behaviour of a pipeline's original with noise in its denoiser's weights, per noise size
+    (relative to each tensor's standard deviation): ``{"denoiser", "rows": [{"noise", "output",
+    "contrast output", "guidance", "agreement", "prompt", "cfg", "variety"}, ...]}``; the first
+    row is the clean original against itself."""
+    from .calibrate.behaviour import collect_behaviour, compare_behaviour
+    from .calibrate.drive import Spec
+    from .calibrate.stats import Target
+    from .distil import Recorder, _denoiser, _guided, _map, _outputs, _swap, _to, prompts
+
+    spec = spec or Spec()
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    t0 = time.time()
+    t = Target(source, dtype=dtype, device=device, offload=offload, variant=variant)
+    name = _denoiser(t) if t.pipe is not None else None
+    if name is None:
+        raise ValueError("noise_floor: a diffusion pipeline with a UNet or transformer is needed")
+    model = t.modules[name]
+    p_dtype = next(model.parameters()).dtype
+    torch.manual_seed(seed)
+    rec = Recorder(model, limit=4 * 8 * spec.behaviour_steps)
+    try:
+        t.drive(Spec(prompts=tuple(prompts(8)), size=spec.size, steps=spec.behaviour_steps, seed=seed,
+                     images=spec.images))  # fmt: skip
+    finally:
+        rec.close()
+    calls = rec.calls
+    if len(calls) > n_calls:
+        calls = [calls[round(i * (len(calls) - 1) / (n_calls - 1))] for i in range(n_calls)]
+    to = _to(device, p_dtype)
+    with torch.no_grad():
+        refs = []
+        for i, (a, kw) in enumerate(calls):
+            b = next(iter(_outputs(model(*_map(a, to), **_map(kw, to))).values())).float()
+            sw = _swap(kw, calls[(i + 1) % len(calls)][1])
+            bs = None
+            if sw is not None:
+                bs = next(iter(_outputs(model(*_map(a, to), **_map(sw, to))).values())).float()
+            refs.append((b, bs))
+    base = collect_behaviour(t, spec)
+    rows = [{"noise": 0.0, "output": 0.0, "contrast output": 0.0,
+             "guidance": 0.0 if any(_guided(a) for a, _ in calls) else None,
+             **_flat(compare_behaviour(base, base))}]  # fmt: skip
+    clean = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    gen = torch.Generator(device="cpu").manual_seed(seed)
+    try:
+        for sigma in levels:
+            with torch.no_grad():
+                for k, p in model.state_dict().items():
+                    if not p.is_floating_point() or p.numel() < 2:
+                        continue
+                    c = clean[k]
+                    n = torch.randn(c.shape, generator=gen).to(c.device, torch.float32)
+                    p.copy_((c.float() + sigma * float(c.float().std()) * n).to(p.dtype))
+            row = {"noise": sigma, **call_errors(model, refs, calls, device, p_dtype)}
+            row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
+            rows.append(row)
+            log.info("noise floor: %g -> %s", sigma, {k: v for k, v in row.items() if k != "noise"})
+    finally:
+        model.load_state_dict(clean)
+    del t
+    return {"denoiser": name, "calls": len(calls), "seconds": round(time.time() - t0), "rows": rows}
+
+
+def _flat(cmp: dict) -> dict:
+    r = cmp.get("", {})
+    out = {"agreement": r.get("agreement")}
+    for k in ("prompt", "variety", "cfg"):
+        if k in r and r[k].get("original"):
+            out[k] = r[k]["double"] / r[k]["original"]
+    return out

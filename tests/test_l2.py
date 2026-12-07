@@ -370,3 +370,39 @@ def test_l2_learning_curve_checkpoints(tmp_path):
     a = st_.load_file(next((d.path / "unet").glob("*.safetensors")))
     b = st_.load_file(next((d.path / curve[-1]["path"] / "unet").glob("*.safetensors")))
     assert all(torch.equal(a[k], b[k]) for k in a)
+
+
+def test_noise_floor_rows_grow_with_the_noise(tmp_path):
+    """The original against itself: no noise is perfect; more noise, larger per-call errors."""
+    from doubler.calibrate import Spec
+    from doubler.floor import noise_floor
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    spec = Spec(
+        prompts=("a red fox", "a lighthouse", "a cube"),
+        size=128,
+        steps=2,
+        images=2,
+        behaviour_steps=2,
+    )
+    r = noise_floor(src, spec, levels=(0.01, 0.3), n_calls=6)
+    clean, small, big = r["rows"]
+    assert r["denoiser"] == "unet" and abs(clean["agreement"] - 1) < 1e-6 and clean["output"] == 0.0
+    assert 0 < small["output"] < big["output"] and small["contrast output"] < big["contrast output"]
+    assert small["guidance"] is not None and small["guidance"] < big["guidance"]
+
+
+def test_training_logs_the_guidance_error_and_keeps_a_constant_rate(tmp_path):
+    from doubler.calibrate import Spec, collect
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    st = collect(src, Spec(prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2),
+                 behaviour=True)  # fmt: skip
+    d = make(src, level="L2", budget="6MB", out=tmp_path / "d", stats=st, distil_prompts=2, distil_steps=3,
+             distil_schedule="constant")  # fmt: skip
+    u = next(
+        c
+        for c in json.loads((d.path / "_doubler/distillation.json").read_text())
+        if c["component"] == "unet"
+    )
+    assert "guidance" in u["terms_last"] and u["terms_last"]["guidance"] >= 0

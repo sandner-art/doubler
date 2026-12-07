@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0.dev9 (2026-12-07)
+
+After the seventh Kaggle run (SD 1.5's half-width UNet for 15000 steps): per call the double
+keeps learning (output error 3 %, prompt contrast 0.99 -> 0.57), its prompt spread and CFG
+response grow fourfold, and its prompt agreement stays at 0.10.
+
+- **The noise floor** (`doubler.floor.noise_floor`): the original's denoiser with Gaussian noise
+  in its weights, against itself: per-call errors (output, prompt contrast, guidance direction)
+  next to the behaviour measures they leave. On the shapes test bed, 5 % output error leaves
+  agreement 0.41; the guidance direction's error is four times the prompt contrast's.
+- Distillation logs the **guidance-direction error** (`terms_last["guidance"]`; not trained).
+- `make(distil_schedule="constant")`: a learning rate that does not fall to zero, for long runs
+  with checkpoints.
+- `notebooks/doubler_kaggle_floor.ipynb`: the noise floor of SD 1.5 and SDXL (half an hour). The
+  template gained `NOISE_FLOOR` and `L2_SCHEDULE`.
+- docs/method.md, section 5b: the learning curve and the noise floor.
+- Fix (0022): ruff SIM102 in `distil._swap`.
+
 ## 0.3.0.dev8 (2026-12-06)
 
 After the fifth and sixth Kaggle runs (SD 1.5 and SDXL at 800 MB, 3000 steps; SD 1.5's four

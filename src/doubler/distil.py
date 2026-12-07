@@ -221,6 +221,36 @@ def contrast_loss(t1, s1, t2, s2, W: Widths, leading: bool = False,
     return (total if total is not None else torch.zeros(())), n
 
 
+def _guided(args) -> int:
+    """Half the batch of a classifier-free-guidance call (the latents twice: unconditioned, then
+    conditioned), or 0."""
+    x = args[0] if isinstance(args, tuple | list) and args else None
+    if not torch.is_tensor(x) or x.ndim < 2 or x.shape[0] < 2 or x.shape[0] % 2:
+        return 0
+    h = x.shape[0] // 2
+    return h if torch.equal(x[:h], x[h:]) else 0
+
+
+@torch.no_grad()
+def guidance_error(
+    args, t_out, s_out, W: Widths, leading: bool = False, sels: list | None = None
+) -> float | None:
+    """For a guidance call, the double's error on the guidance direction (conditioned minus
+    unconditioned output) relative to the original's: the part of the prediction the sampler
+    multiplies by the guidance scale. Logged, not trained (a loss on it did not help on the test
+    bed, 0.3.0.dev5); None for other calls."""
+    h = _guided(args)
+    if not h:
+        return None
+    for _k, tt, ss in _pairs(t_out, s_out, W, leading, sels):
+        if tt.ndim and tt.shape[0] == 2 * h and ss.shape == tt.shape:
+            d, dt = ss[h:] - ss[:h], tt[h:] - tt[:h]
+            return float(
+                ((d.float() - dt.float()) ** 2).mean() / (dt.float() ** 2).mean().clamp_min(1e-12)
+            )
+    return None
+
+
 def _swap(kw: dict, other: dict) -> dict | None:
     """`kw` with its text conditioning taken from `other` (same shapes), or None if it has none."""
     out, swapped = dict(kw), False
@@ -396,15 +426,19 @@ def _encoder_calls(m, tok, n: int | Sequence[str], seed: int) -> list:
 def _train(
     name, t_mod, s_mod, calls, W, steps, lr, device, t_dtype, leading, log_, sels=None,
     contrast: float = 3.0, block_sels: dict | None = None, cond_W: Widths | None = None,
-    blocks: bool = True, on_step=None,
+    blocks: bool = True, on_step=None, schedule: str = "cosine",
 ) -> dict:  # fmt: skip
     s_mod.train()
     s_mod.requires_grad_(True)
     opt = torch.optim.AdamW(
         [p for p in s_mod.parameters() if p.is_floating_point()], lr=lr, weight_decay=0.0
     )
-    sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda i: min(1.0, (i + 1) / 20) * 0.5 * (1 + math.cos(math.pi * i / steps))
+    sched = torch.optim.lr_scheduler.LambdaLR(  # "constant": checkpoints of a long run at one rate
+        opt,
+        lambda i: (
+            min(1.0, (i + 1) / 20)
+            * (1.0 if schedule == "constant" else 0.5 * (1 + math.cos(math.pi * i / steps)))
+        ),
     )
     cut, to_t, to_s = _cut(cond_W or W), _to(device, t_dtype), _to(device, torch.float32)
     first = last = None
@@ -443,6 +477,10 @@ def _train(
             return {"component": name, "skipped": "no comparable outputs"}
         loss = loss / n
         note("output", loss.detach())
+        if not lm:
+            ge = guidance_error(args, t_out, s_out, W, leading, sels)
+            if ge is not None:
+                note("guidance", ge)
         if feats:  # every block of a denoiser, on the double's channels
             fl = sum(_nmse(ss, tt) for tt, ss in feats) / len(feats)
             note("blocks", fl.detach())
@@ -500,7 +538,7 @@ def _train(
 def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300, lr: float = 3e-4,
            device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int | Sequence[str] = 32,
            seed: int = 0, variant: str | None = None, contrast: float = 3.0, blocks: bool = True,
-           checkpoints: Sequence[int] = ()) -> list:  # fmt: skip
+           checkpoints: Sequence[int] = (), schedule: str = "cosine") -> list:  # fmt: skip
     """Distil a double (already inherited, inherit.py) from the original in `source` in place;
     `blocks=False` leaves out the denoiser's block features (outputs and their contrast only).
 
@@ -579,7 +617,8 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300
         if checkpoints and k in ("unet", "transformer"):
             on_step = _checkpointer(student, plan, double_dir, set(checkpoints), curve)
         out.append(_train(n, t_mod, student.modules[n], calls, selected(W, double_dir, n), n_steps, lr, device, t_dtype,
-                          k in taps, log, layers.get(k), contrast, stacks.get(k), cond_W, blocks, on_step))  # fmt: skip
+                          k in taps, log, layers.get(k), contrast, stacks.get(k), cond_W, blocks, on_step,
+                          schedule))  # fmt: skip
         if curve:
             out[-1]["checkpoints"] = curve
     del teacher

@@ -67,7 +67,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          run: bool = True, device: str | None = None, distil_steps: int | dict = 300,
          distil_lr: float = 3e-4, distil_prompts: int | Sequence[str] = 32, teacher_dtype: str = "auto",
          variant: str | None = None, distil_contrast: float = 3.0, distil_blocks: bool = True,
-         distil_checkpoints: Sequence[int] = (),
+         distil_checkpoints: Sequence[int] = (), distil_schedule: str = "cosine",
          offload: bool | str = False, l2_init: str = "first") -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
@@ -93,7 +93,8 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
                 `distil_blocks`: match the denoiser's block features too (distil.block_losses);
                 `distil_steps` may be ``{component: steps, "*": others}``; `distil_checkpoints`:
                 steps at which the denoiser's double is saved and reported (a learning curve,
-                _doubler/checkpoints/step-N).
+                _doubler/checkpoints/step-N); `distil_schedule`: "cosine" (to zero at the last
+                step) or "constant" (after 20 warm-up steps).
                 `teacher_dtype` and `offload` load the original for it, as `collect` does.
     l2_init:    how an L2 denoiser starts (importance.py): 'first' keeps the leading heads of each
                 width; 'importance' the heads whose removal changes the original's output most;
@@ -167,7 +168,8 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
         spec = Spec.from_dict(st["spec"]) if st is not None else Spec()
         d_log = distil(out, source, spec, steps=distil_steps, lr=distil_lr, device=device, dtype=teacher_dtype,
                        offload=offload, n_prompts=distil_prompts, seed=seed, variant=variant,
-                       contrast=distil_contrast, blocks=distil_blocks, checkpoints=distil_checkpoints)  # fmt: skip
+                       contrast=distil_contrast, blocks=distil_blocks, checkpoints=distil_checkpoints,
+                       schedule=distil_schedule)  # fmt: skip
         from .report import write_report as _write_report
 
         for c in d_log:  # each checkpoint gets its own report: a learning curve

@@ -71,6 +71,9 @@ L2_STEP0 = False        # also report each L2 double before distillation (its st
 L2_TE_STEPS = None      # distillation steps of the other components when not L2_STEPS (the
                         # denoiser always gets L2_STEPS)
 L2_CHECKPOINTS = []     # denoiser steps at which the L2 double is saved and reported (a learning curve)
+L2_SCHEDULE = "cosine"  # learning rate: "cosine" (to zero at the last step) or "constant"
+NOISE_FLOOR = []        # noise sizes for the original's denoiser weights (doubler.floor): what per-call
+                        # error the behaviour measures tolerate, e.g. [0.003, 0.01, 0.03, 0.1, 0.3]
 """),
     md(
         "## 2 · Install doubler\nPyTorch comes with the Kaggle image; doubler brings diffusers and transformers new enough for FLUX.2/3 and Qwen-Image. Run this cell before anything imports them."
@@ -180,6 +183,9 @@ LOG = {}
 def stats_path(m):
     return WORK / "stats" / f"{m['id']}.stats.json"
 
+def floor_path(m):
+    return WORK / "stats" / f"{m['id']}.floor.json"
+
 def double_dir(m, level):
     return WORK / "doubles" / f"{m['id']}-{level.lower()}"
 
@@ -194,6 +200,12 @@ def brief(beh):
     get = lambda k, pat: (re.search(pat, beh.get(k, "")) or [None, "?"])[1]
     return (f"agreement {get('behaviour.agreement', r'cosine ([-0-9.]+)')}, "
             f"prompt {get('behaviour.prompt', r', ([0-9.]+x)')}, cfg {get('behaviour.cfg', r', ([0-9.]+x)')}")
+
+def floor_line(row):
+    f = lambda v, x="": "?" if v is None else f"{v:.3g}{x}"
+    return (f"noise {row['noise']:g}: per call output {f(row['output'])}, contrast {f(row['contrast output'])}, "
+            f"guidance {f(row['guidance'])} -> agreement {f(row.get('agreement'))}, prompt {f(row.get('prompt'), 'x')}, "
+            f"cfg {f(row.get('cfg'), 'x')}, variety {f(row.get('variety'), 'x')}")
 
 def l2_tag(init):
     return "L2" if init == "first" else f"L2-{init}"
@@ -234,7 +246,8 @@ for m in PLAN:
     LOG[m["id"]] = rec
     have_stats = stats_ok(m)
     need_l2 = MAKE_L2 and not all((double_dir(m, l2_tag(i)) / "fidelity.json").exists() for i in L2_INITS)
-    if have_stats and not need_l2:
+    need_floor = bool(NOISE_FLOOR) and not floor_path(m).exists()
+    if have_stats and not need_l2 and not need_floor:
         rec["stats"] = "ok (from an earlier run)"
         continue
     folder = None
@@ -261,6 +274,19 @@ for m in PLAN:
             rec["stats_s"] = round(time.time() - t0) - rec["download_s"]
             rec["nonfinite"] = {k: v["nonfinite"] for k, v in st["components"].items() if v.get("nonfinite")}
             rec["stats"] = "ok"
+        if need_floor:
+            from doubler.floor import noise_floor
+            print(f"=== {m['id']}: noise floor {NOISE_FLOOR}", flush=True)
+            try:
+                fl = noise_floor(folder, SPEC, levels=NOISE_FLOOR, dtype=m["stats_dtype"], device=DEVICE,
+                                 offload=offload, variant=m["variant"])
+                floor_path(m).write_text(json.dumps(fl, indent=1))
+                rec["floor"] = fl["rows"]
+                for row in fl["rows"]:
+                    print("    " + floor_line(row), flush=True)
+            except Exception as ex:
+                rec["floor_error"] = f"{type(ex).__name__}: {ex}"
+                traceback.print_exc()
         for init in L2_INITS if need_l2 else []:
             tag = l2_tag(init)
             if (double_dir(m, tag) / "fidelity.json").exists():
@@ -277,7 +303,7 @@ for m in PLAN:
                              min_layers=L2_MIN_LAYERS, teacher_dtype=m["stats_dtype"],
                              distil_steps=steps if not (steps and L2_TE_STEPS) else
                              {"unet": steps, "transformer": steps, "*": L2_TE_STEPS},
-                             distil_checkpoints=L2_CHECKPOINTS if steps else [],
+                             distil_checkpoints=L2_CHECKPOINTS if steps else [], distil_schedule=L2_SCHEDULE,
                              offload=offload, variant=m["variant"], l2_init=init)
                     show(m, label, rec, d, t1)
                     why = needs_refining(d.report) if L2_REFINE == "auto" else ("always" if L2_REFINE else None)
@@ -342,6 +368,11 @@ for mid, rec in LOG.items():
         lines.append(f"- error: `{rec['error']}`")
     if rec.get("stats_s") is not None:
         lines.append(f"- statistics: {rec.get('stats')} ({rec.get('download_s')} s download, {rec['stats_s']} s run)")
+    if rec.get("floor"):
+        lines.append("- noise floor (the original's denoiser with noise in its weights, against itself):")
+        lines += [f"  - {floor_line(r)}" for r in rec["floor"]]
+    if rec.get("floor_error"):
+        lines.append(f"- noise floor: error `{rec['floor_error']}`")
     for lv in [k for k, v in rec.items() if k.startswith("L") and isinstance(v, dict)]:
         if lv in rec and "error" in rec[lv]:
             lines.append(f"- {lv}: error `{rec[lv]['error']}`")
@@ -498,4 +529,32 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_l2_long.ipynb",
+)
+
+FLOOR = """
+# doubler on Kaggle: how much per-call error the behaviour measures tolerate (SD 1.5, SDXL)
+An L2 double of SD 1.5 distilled for 15000 steps matched each of the original's UNet calls to 3 % and what a prompt changes in a call to 0.57 (relative squared error); its prompt agreement stayed at 0.10. Is that a double that has not learned enough, or does an error of a few per cent per call already wipe out the prompt's effect on the picture (classifier-free guidance multiplies the conditioned part of the prediction by 7.5, and the sampler compounds it)?
+
+This notebook asks the original itself: its UNet's weights get Gaussian noise of 0.3 % to 30 % of each tensor's spread, and for each size the summary lists the per-call errors on the scale of the distillation losses (output, prompt contrast, guidance direction) and the behaviour measures of the noisy original against the clean one (prompt agreement, prompt spread, CFG response, seed spread). Whatever per-call error gives agreement 0.5 here is what a double has to reach. No doubles are made.
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All. About 30 minutes.
+
+Output, in `/kaggle/working`: `doubler-floor.zip` with `stats/<id>.stats.json`, `stats/<id>.floor.json` and `summary.md`. Send the zip or the summary back.
+"""
+write(
+    variant(
+        cells,
+        FLOOR,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n    "sdxl-base",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ("MAKE_L2 = True ", "MAKE_L2 = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-floor"'),
+            (
+                "NOISE_FLOOR = []        ",
+                "NOISE_FLOOR = [0.003, 0.01, 0.03, 0.1, 0.3]\n                        ",
+            ),
+        ],
+    ),
+    "notebooks/doubler_kaggle_floor.ipynb",
 )
