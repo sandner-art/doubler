@@ -26,6 +26,9 @@ the original's latents and 20 % on its own (drift), and never learned the guidan
 - CI `gradient` job: GRADIENT's 26 tests that assume its tiny models' layout are deselected
   (`scripts/gradient_known_failures.txt`; `KNOWN=0` runs them), so the job passes unless
   something new breaks.
+- **On PyPI**: `.github/workflows/release.yml` publishes each GitHub release (tag `vX.Y.Z`
+  matching the version) with trusted publishing; `pip install "doubler[all]"`.
+  docs/releasing.md: the one-time setup (PyPI, Zenodo) and the steps of a release.
 
 ## 0.3.0.dev10 (2026-12-07)
 

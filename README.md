@@ -33,8 +33,10 @@ code paths. Apps break, and research gets interesting, on what they drop:
 ## Install
 
 ```bash
-pip install "doubler[all] @ git+https://github.com/sandner-art/doubler"
+pip install "doubler[all]"
 ```
+
+The development version: `pip install "doubler[all] @ git+https://github.com/sandner-art/doubler"`.
 
 Python ≥ 3.11, PyTorch, diffusers ≥ 0.36, transformers ≥ 4.57 (tested with diffusers 0.43,
 transformers 5.25, torch 2.15).
