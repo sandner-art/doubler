@@ -696,16 +696,49 @@ the original's licence (the model card says so; L0/L1 doubles carry none).
 
 ## 6. Research questions
 
-1. **Vocabulary maps** (implemented, `--vocab N`, section 3.5). Open: which `N` keeps the
-   most behaviour per byte at L2, where real embedding rows are copied for kept tokens.
-2. **What survives at 1 %, 5 %, 20 %?** Which properties are cheapest to keep (layout ≺ settle
-   time ≺ CFG response ≺ prompt following?) and does the order differ between UNets and DiTs?
-3. **Depth fractions.** Is "same output RMS at the same depth fraction" the right L1 target,
-   or should the double match the original's residual-stream growth curve? And how far do
-   real originals' profiles (outlier dimensions, massive activations) sit from what one
-   factor per block can express?
-4. **Taps vs depth.** Remapping read indices (e.g. FLUX.3's 8 of 32 layers to 8 of 8) would
-   shrink encoders 4×, at the cost of passing non-default indices to the pipeline.
+Status after 0.3.0 (2026-12-08). Answered:
+
+- **What survives at L2, and in what order?** (formerly question 2.) For UNet pipelines at
+  about a sixth of the UNet's parameters: interface, layout and latent statistics (L0, L1),
+  then the text encoders' outputs, settling and seed spread, then the size of the prompt and
+  CFG response (grows with training: 0.42x and 0.48x after 15000 steps); where a prompt moves
+  the picture does not survive. For language models and encoders, behaviour survives in
+  part (Qwen3 0.6B: perplexity 211, 26 % next tokens; DINOv2 0.98, CLIP 0.86 on images).
+- **Does an L2 UNet's start matter?** No, after 1000 steps: leading heads, heads chosen by
+  importance and folded heads end within 0.05 of each other (section 5b). Every head is
+  critical, because a head's channels are also a share of the residual stream at every block.
+  Fixing the cut of UNet skip connections lowered the starting error by a fifth.
+- **More steps, or a limit?** The UNet keeps learning per call (15000 steps: output error 3 %),
+  never the guidance direction (error 1.0 at every checkpoint), and its prompt agreement stays
+  at 0.10.
+- **What per-call error does behaviour tolerate?** The noise floor (`doubler.floor`): SD 1.5
+  keeps agreement 0.63 at 0.6 % output error and 0.43 at 6.6 %; SDXL 0.69 and 0.19. Agreement is
+  very sensitive (0.87 at 0.006 %).
+- **Where does a double go wrong?** Drift: SD 1.5's double is 4.5 % off per call on the
+  original's latents with its own conditioning and 20 % on its own latents; a loss on the
+  guidance direction moves the error instead of reducing it.
+
+Open:
+
+1. **FLUX-type transformers.** Does a guidance-distilled pipeline, with no unconditioned half to
+   amplify, keep where a prompt moves the picture at larger per-call errors? First measurement:
+   the noise floor of FLUX.2 [klein] 4B (`doubler_kaggle_floor_flux.ipynb`). Then an L2 double
+   with its text encoder (Qwen3) whole.
+2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
+   fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
+   in T4-hours, measured against the noise floor?
+3. **Statistics that only emerge at scale** (formerly question 3). Massive activations and
+   outlier channels sit at fixed positions and act like biases: can L1 plant the original's
+   per-channel max profile (from its statistics) at the original's channels, so that
+   quantizers and fp16 overflow handling can be tested on a double? And is "same output RMS at
+   the same depth fraction" the right L1 target, or the residual stream's growth curve?
+4. **Vocabulary maps** (implemented, `--vocab N`, section 3.5): which `N` keeps the most
+   behaviour per byte at L2, where real embedding rows are copied for kept tokens.
+5. **Taps vs depth.** Remapping read indices (e.g. FLUX.3's 8 of 32 layers to 8 of 8) would
+   shrink encoders 4x, at the cost of passing non-default indices to the pipeline.
+6. **A smoother agreement measure.** Prompt agreement uses one seed and the final latents of an
+   8-step sampler at 256 px, where SD 1.5's own path oscillates; more seeds or the sampler's
+   predicted clean latents per step may make it a graded measure rather than a near-binary one.
 
 ## 7. Prior art
 

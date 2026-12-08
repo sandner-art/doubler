@@ -633,3 +633,31 @@ write(
     ),
     "notebooks/doubler_kaggle_drift.ipynb",
 )
+
+FLOOR_FLUX = """
+# doubler on Kaggle: the noise floor of a FLUX pipeline (FLUX.2 [klein] 4B)
+SD 1.5 loses where a prompt moves its picture because classifier-free guidance multiplies a small difference, the conditioned minus the unconditioned prediction, by 7.5, and a double never learns that difference precisely enough (`doubler_kaggle_floor`, `doubler_kaggle_drift`). A FLUX-type transformer may run without that step (guidance-distilled models take the guidance strength as an input and make one conditioned call per step), so its prompt direction may survive much larger per-call errors.
+
+This notebook asks FLUX.2 [klein] 4B the same question as SD 1.5 and SDXL: its transformer's weights get Gaussian noise of 0.3 % to 30 % of each tensor's spread, and for each size the summary lists the per-call errors (output, prompt contrast, and guidance, which stays empty if the pipeline makes no unconditioned calls) next to the behaviour measures of the noisy original against the clean one. Compare the agreement column with SD 1.5's (0.63 at 0.6 % output error, 0.43 at 6.6 %). No doubles are made.
+
+The model is 16 GB in bfloat16 (transformer and its Qwen3 text encoder): it runs with model offload and needs most of Kaggle's 30 GB of RAM. Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All (or run all in an interactive session). About an hour.
+
+Output, in `/kaggle/working`: `doubler-floor-flux.zip` with `stats/flux2-klein-4b.stats.json`, `stats/flux2-klein-4b.floor.json` and `summary.md`. Send the summary back.
+"""
+write(
+    variant(
+        cells,
+        FLOOR_FLUX,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "flux2-klein-4b",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ("MAKE_L2 = True ", "MAKE_L2 = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-floor-flux"'),
+            (
+                "NOISE_FLOOR = []        ",
+                "NOISE_FLOOR = [0.003, 0.01, 0.03, 0.1, 0.3]\n                        ",
+            ),
+        ],
+    ),
+    "notebooks/doubler_kaggle_floor_flux.ipynb",
+)

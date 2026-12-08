@@ -431,3 +431,30 @@ def test_drift_measures_a_double_where_it_runs(tmp_path):
             and r[p]["guidance"] is not None
             and r[p]["contrast output"] is not None
         )
+
+
+@pytest.mark.parametrize("name", ["flux2-klein", "flux1-dev"])
+def test_noise_floor_of_a_transformer_pipeline(name, tmp_path):
+    """FLUX-type denoisers take their latents as keywords; the floor measures them all the same
+    (guidance only where a call carries an unconditioned half)."""
+    from doubler.calibrate import Spec
+    from doubler.distil import _guided
+    from doubler.floor import noise_floor
+
+    x = torch.randn(2, 3, 4)
+    assert (
+        _guided((), {"hidden_states": torch.cat([x[:1], x[:1]])}) == 1
+        and _guided((), {"hidden_states": x}) == 0
+    )
+    src = teacher(fixture_path(name), tmp_path / "o", budget="120MB", min_layers=2)
+    spec = Spec(
+        prompts=("a red fox", "a lighthouse", "a cube"),
+        size=128,
+        steps=2,
+        images=2,
+        behaviour_steps=2,
+    )
+    r = noise_floor(src, spec, levels=(0.3,), n_calls=6)
+    clean, noisy = r["rows"]
+    assert r["denoiser"] == "transformer" and abs(clean["agreement"] - 1) < 1e-6
+    assert noisy["output"] > 0 and noisy["contrast output"] is not None

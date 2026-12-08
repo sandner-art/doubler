@@ -18,6 +18,14 @@ the original's latents and 20 % on its own (drift), and never learned the guidan
   (faster rather than smaller); FLUX-type transformers (guidance-distilled: no unconditioned half
   to amplify; large language-model text encoders).
 - README: the L2 row.
+- `doubler.floor` and distillation detect guidance calls of denoisers called with keywords
+  only (FLUX, SD3 transformers: `hidden_states`); the noise floor keeps its clean copy of the
+  weights on the CPU (a 4B transformer cannot be held twice on a T4).
+- `notebooks/doubler_kaggle_floor_flux.ipynb`: the noise floor of FLUX.2 [klein] 4B.
+- docs/method.md, section 6: the research questions, answered and open.
+- CI `gradient` job: GRADIENT's 26 tests that assume its tiny models' layout are deselected
+  (`scripts/gradient_known_failures.txt`; `KNOWN=0` runs them), so the job passes unless
+  something new breaks.
 
 ## 0.3.0.dev10 (2026-12-07)
 

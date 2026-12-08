@@ -40,7 +40,7 @@ def call_errors(model, ref_outs: list, calls: list, device, dtype) -> dict:
     for i, ((a, kw), (b, bs)) in enumerate(zip(calls, ref_outs, strict=True)):
         y = first(model(*_map(a, to), **_map(kw, to)))
         out.append(float(_nmse(y, b)))
-        h = _guided(a)
+        h = _guided(a, kw)
         if h:
             d, db = y[h:] - y[:h], b[h:] - b[:h]
             gui.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))
@@ -99,9 +99,11 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
             refs.append((b, bs))
     base = collect_behaviour(t, spec)
     rows = [{"noise": 0.0, "output": 0.0, "contrast output": 0.0,
-             "guidance": 0.0 if any(_guided(a) for a, _ in calls) else None,
+             "guidance": 0.0 if any(_guided(a, k) for a, k in calls) else None,
              **_flat(compare_behaviour(base, base))}]  # fmt: skip
-    clean = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    clean = {
+        k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()
+    }  # not twice on the GPU
     gen = torch.Generator(device="cpu").manual_seed(seed)
     try:
         for sigma in levels:
@@ -109,15 +111,17 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
                 for k, p in model.state_dict().items():
                     if not p.is_floating_point() or p.numel() < 2:
                         continue
-                    c = clean[k]
-                    n = torch.randn(c.shape, generator=gen).to(c.device, torch.float32)
-                    p.copy_((c.float() + sigma * float(c.float().std()) * n).to(p.dtype))
+                    c = clean[k].float()
+                    n = torch.randn(c.shape, generator=gen)
+                    p.copy_((c + sigma * float(c.std()) * n).to(p.dtype))
             row = {"noise": sigma, **call_errors(model, refs, calls, device, p_dtype)}
             row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
             rows.append(row)
             log.info("noise floor: %g -> %s", sigma, {k: v for k, v in row.items() if k != "noise"})
     finally:
-        model.load_state_dict(clean)
+        with torch.no_grad():
+            for k, p in model.state_dict().items():
+                p.copy_(clean[k])
     del t
     return {"denoiser": name, "calls": len(calls), "seconds": round(time.time() - t0), "rows": rows}
 
@@ -220,7 +224,7 @@ def drift(double_dir, source, spec=None, n_prompts: int = 8, n_calls: int = 48, 
                 a, s_kw, t_kw = sa, sk, _take_cond(sk, tk)
             y, b = S(a, s_kw), T(a, t_kw)
             e_out.append(float(_nmse(y, b)))
-            h = _guided(a)
+            h = _guided(a, s_kw)
             if h:
                 d, db = y[h:] - y[:h], b[h:] - b[:h]
                 e_gui.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))

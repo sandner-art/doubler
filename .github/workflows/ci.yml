@@ -64,7 +64,8 @@ jobs:
 
   gradient:
     # GRADIENT's own test suite with L0 doubles in place of its tiny models.
-    # Informational until GRADIENT's layout-specific tests are adapted (docs/gradient-compat.md).
+    # GRADIENT's tests on L0 doubles, less the 26 that assume its tiny models' layout
+    # (scripts/gradient_known_failures.txt, docs/gradient-compat.md): red means something new.
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request'
     continue-on-error: true

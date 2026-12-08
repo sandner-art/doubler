@@ -221,48 +221,39 @@ def contrast_loss(t1, s1, t2, s2, W: Widths, leading: bool = False,
     return (total if total is not None else torch.zeros(())), n
 
 
-def _guided(args) -> int:
+def _guided(args, kw: dict | None = None) -> int:
     """Half the batch of a classifier-free-guidance call (the latents twice: unconditioned, then
-    conditioned), or 0."""
+    conditioned), or 0. The latents are the first positional argument (UNets) or, for denoisers
+    called with keywords only (FLUX, SD3 transformers), `hidden_states` or `sample`."""
     x = args[0] if isinstance(args, tuple | list) and args else None
+    if x is None and kw:
+        x = kw.get("hidden_states", kw.get("sample"))
     if not torch.is_tensor(x) or x.ndim < 2 or x.shape[0] < 2 or x.shape[0] % 2:
         return 0
     h = x.shape[0] // 2
     return h if torch.equal(x[:h], x[h:]) else 0
 
 
-def guidance_loss(args, t_out, s_out, W: Widths, leading: bool = False, sels: list | None = None):
+def guidance_loss(
+    args,
+    t_out,
+    s_out,
+    W: Widths,
+    leading: bool = False,
+    sels: list | None = None,
+    kw: dict | None = None,
+):
     """For a guidance call, the double's squared error on the guidance direction (conditioned
     minus unconditioned output) over the original's mean square, as a tensor (None for other
     calls): the scale of `floor.noise_floor`'s "guidance", where SD 1.5 keeps prompt agreement
     0.63 at 0.2 and 0.43 at 0.94."""
-    h = _guided(args)
+    h = _guided(args, kw)
     if not h:
         return None
     for _k, tt, ss in _pairs(t_out, s_out, W, leading, sels):
         if tt.ndim and tt.shape[0] == 2 * h and ss.shape == tt.shape:
             d, dt = ss[h:].float() - ss[:h].float(), tt[h:].float() - tt[:h].float()
             return ((d - dt) ** 2).mean() / (dt**2).mean().clamp_min(1e-12)
-    return None
-
-
-@torch.no_grad()
-def guidance_error(
-    args, t_out, s_out, W: Widths, leading: bool = False, sels: list | None = None
-) -> float | None:
-    """For a guidance call, the double's error on the guidance direction (conditioned minus
-    unconditioned output) relative to the original's: the part of the prediction the sampler
-    multiplies by the guidance scale. Logged, not trained (a loss on it did not help on the test
-    bed, 0.3.0.dev5); None for other calls."""
-    h = _guided(args)
-    if not h:
-        return None
-    for _k, tt, ss in _pairs(t_out, s_out, W, leading, sels):
-        if tt.ndim and tt.shape[0] == 2 * h and ss.shape == tt.shape:
-            d, dt = ss[h:] - ss[:h], tt[h:] - tt[:h]
-            return float(
-                ((d.float() - dt.float()) ** 2).mean() / (dt.float() ** 2).mean().clamp_min(1e-12)
-            )
     return None
 
 
@@ -493,7 +484,7 @@ def _train(
         loss = loss / n
         note("output", loss.detach())
         if not lm:
-            gl = guidance_loss(args, t_out, s_out, W, leading, sels)
+            gl = guidance_loss(args, t_out, s_out, W, leading, sels, kwargs)
             if gl is not None:
                 note("guidance", gl.detach())
                 if guidance:

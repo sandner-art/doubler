@@ -13,6 +13,14 @@ they hang in the sandbox regardless of the model.
 | L0 doubles, CI 2026-12-04 (GRADIENT with its new `test_step_counting.py`) | | 26 | 5 |
 | L0 doubles, CI 2026-12-06 (doubler 0.3.0.dev8) | | 26: the same tests | 5 |
 
+**In CI** (0.3.0): the 26 tests are listed in `scripts/gradient_known_failures.txt` and
+`gradient_compat.sh` deselects them (`KNOWN=0` runs them too), so the `gradient` job passes when
+every other GRADIENT test passes on doubles, and fails on anything new: a GRADIENT change that
+breaks on a real layout, or a doubler change that breaks GRADIENT. A test leaves the list when
+GRADIENT makes it read the loaded model instead of its tiny model's constants (counting
+`len(scheduler.timesteps)` calls, shifting by the UNet's stride, reading widths and block
+counts). The job stays `continue-on-error`: GRADIENT's own commits should not block doubler's.
+
 The failures are the useful part. None is a crash in a double; they fall into four groups. In
 the 2026-12-04 run the GGUF group (3) passes, and group 1 has grown by GRADIENT's new
 step-counting tests, which fail for the same reason as the rest of it.
