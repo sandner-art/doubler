@@ -13,8 +13,13 @@ authors:
     given-names: Daniel
     orcid: "https://orcid.org/0000-0002-1041-814X"
 repository-code: "https://github.com/sandner-art/doubler"
+doi: 10.5281/zenodo.24986750
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24986750
+    description: "All versions (Zenodo concept DOI)"
 license: Apache-2.0
-version: 0.3.0
+version: 0.3.1.dev0
 date-released: "2026-12-08"
 keywords:
   - test doubles

@@ -36,7 +36,8 @@ reviewers, so that each upload waits for a click).
 2. Push; wait for CI to pass.
 3. GitHub → Releases → Draft a new release → tag `vX.Y.Z` on `main` → notes → Publish.
 4. Check the `release` workflow run and https://pypi.org/project/doubler/; Zenodo's DOI appears
-   a few minutes later. Put the DOI badge in the README in the next version.
+   a few minutes later under the concept DOI 10.5281/zenodo.24986750 (all versions,
+   in the README and `CITATION.cff`).
 
 A release published before the workflow existed (or a failed upload) is published by hand:
 Actions → release → Run workflow → choose the tag. PyPI refuses a version it already has: a

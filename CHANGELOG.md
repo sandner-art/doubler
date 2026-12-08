@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1.dev0
+
+- The Zenodo DOI for all versions, 10.5281/zenodo.24986750: README badge and "Cite" section,
+  `CITATION.cff` (`doi`).
+
 ## 0.3.0 (2026-12-08)
 
 **L2 for diffusion pipelines, defined by what it keeps.** Nine Kaggle runs on SD 1.5 and SDXL

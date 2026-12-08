@@ -1,5 +1,8 @@
 # doubler
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24986750.svg)](https://doi.org/10.5281/zenodo.24986750)
+[![PyPI](https://img.shields.io/pypi/v/doubler)](https://pypi.org/project/doubler/)
+
 **Small, measured doubles of diffusion and language models.**
 
 A *double* is a small random-weight model that behaves like its original wherever code can
@@ -186,3 +189,10 @@ makes steps + 1 UNet calls; tiling is shift-equivariant only at the UNet's total
 hard-coded to the tiny VAE scale factor; a FLUX.3 GGUF path that never ran on 8-wide layers).
 
 An example report: [docs/examples/flux2-klein-fidelity.md](docs/examples/flux2-klein-fidelity.md).
+
+## Cite
+
+Daniel Sandner, *doubler: small, measured doubles of diffusion and language models*.
+Zenodo, [doi:10.5281/zenodo.24986750](https://doi.org/10.5281/zenodo.24986750) (all versions;
+each release has its own DOI on that page). `CITATION.cff` has the details, and GitHub's
+"Cite this repository" button formats them.
