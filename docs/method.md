@@ -273,12 +273,13 @@ What a model *does*, measured so that a 50 MB double and its 12 GB original are 
 | encoder | similarity | correlation between the original's and the double's cosine matrices of the outputs for 8 texts and/or 8 pictures |
 
 The report shows them for every double whose statistics include a behaviour run: as INFO for
-L0 and L1 (random weights: the baseline L2 has to beat), PASS / WARN / FAIL for L2. On a
+L0 and L1 (random weights: the baseline L2 has to beat), PASS / WARN / FAIL for L2 (for a
+pipeline, see "What L2 means for a pipeline" below). On a
 synthetic FLUX.1 original, an L1 double's prompt agreement is -0.01 (random), while its CFG
 response (1.12x), seed spread (1.06x) and prompt spread (0.93x) are close to the original's:
 those follow from the scales L1 calibrates, agreement does not.
 
-### L2: inherited weights and distillation (implemented, first version)
+### L2: inherited weights and distillation (implemented)
 
 `make(folder, level="L2", ...)`, with `folder` holding the original's weights.
 
@@ -625,10 +626,70 @@ Stage 2 now keeps stage 1's denoiser and report when it behaves less like the or
 (`refine(keep="better")`, `distil.behaviour_score`: prompt agreement plus how near 1x the
 prompt spread and CFG response are).
 
-Next: layers chosen by output loss (LAPTOP-Diff) instead of evenly spaced; the mid block
-dropped and the text encoders kept whole before the UNet loses width; random conditioning
-(arXiv:2504.02011) with a large prompt pool instead of the two-prompt contrast; teacher outputs
-cached so that a T4 trains only the double.
+**Drift of SD 1.5's 15000-step double** (ninth Kaggle run, 2026-12-08, from the long run's
+output; `doubler_kaggle_drift.ipynb`):
+
+| Checkpoint | original's latents, own conditioning: output / contrast / guidance | own latents: output / contrast / guidance | latents apart at the end |
+|---|---|---|---|
+| 1000 | 0.195 / 1.04 / 1.03 | 0.200 / 1.03 / 1.02 | 0.76 |
+| 3000 | 0.152 / 1.00 / 1.01 | 0.256 / 1.00 / 1.00 | 0.73 |
+| 6000 | 0.114 / 1.01 / 1.07 | 0.347 / 1.02 / 1.06 | 0.73 |
+| 10000 | 0.066 / 0.90 / 0.98 | 0.255 / 1.01 / 1.09 | 0.67 |
+| 15000 | **0.045** / 0.85 / **1.01** | 0.195 / 1.01 / 1.15 | 0.56 |
+
+Its own text encoder costs a little (prompt contrast 0.57 in training, 0.85 with its own
+conditioning), its own latents more (output error 0.045 -> 0.195, contrast to 1.0). The guidance
+direction is never learned: its error stays at 1.0 at every checkpoint while everything else
+improves fourfold. The noise floor says it survives only near 0.5 % output error per call
+(guidance 0.2, agreement 0.63); the double is at 4.5 % on the original's latents and 20 % on
+its own.
+
+### What L2 means for a pipeline (0.3.0)
+
+An L2 double of a diffusion pipeline at a fraction of the original's size, distilled for
+T4-hours, keeps the original's interface, layout and latent statistics (L0, L1), its VAE and its
+text encoders' outputs closely (prompt contrast 0.11 after 1000 steps), a sampler that settles,
+the original's seed spread, and a prompt and CFG response that grows with training (SD 1.5,
+15000 steps: 0.42x and 0.48x). It does not keep *where* a prompt moves the picture: that rides
+on the guidance direction, the small difference between the conditioned and unconditioned
+prediction that classifier-free guidance multiplies by its scale and the sampler compounds, and
+it needs per-call errors about ten times below what half the UNet's width reached in 15000
+steps. The report judges an L2 pipeline on what it keeps:
+
+| Check | L2 pipeline |
+|---|---|
+| settle | PASS when the double's latents start far from their end (>= 0.5) and are within 0.1 at the last two steps; the path is reported next to the original's |
+| variety (seed spread) | PASS within 1.4x, WARN within 2x (as before) |
+| prompt spread, CFG response | PASS within 4x of the original's, WARN within 10x, FAIL beyond |
+| prompt agreement | INFO, with the noise floor as the reference |
+
+Language models and encoders are judged as before (perplexity, next-token agreement, output
+similarity): there an L2 double does keep behaviour (DINOv2 0.98, CLIP 0.86 images,
+section 5b).
+
+What this supports: tests of a tool's pipeline plumbing on a real layout (shapes, schedulers,
+step counts, latent statistics), of prompt syntax and encoding (the text encoders are close),
+of guidance, seed and prompt *sensitivity* (each moves the picture by about the original's
+amount), and of anything that reads the VAE's latents. What it does not: tests that a prompt
+produces the *right* change (a style, an object, a LoRA's effect on content): those need the
+original or a much larger double.
+
+**A research branch: faster rather than smaller.** Every published compression of SD that keeps
+prompt following removes blocks and keeps the width (BK-SDM, KOALA, SSD-1B, LAPTOP-Diff), at
+hundreds of A100-hours. Doubler's tools measure what such a double keeps: a UNet at full width
+with fewer blocks starts much nearer the original per call, and the noise floor and drift say
+how near it has to get. That is a question of making models faster, for the paper, not of test
+doubles. Further levers measured or proposed: layers chosen by output loss (LAPTOP-Diff); the
+mid block dropped first; random conditioning (arXiv:2504.02011) with a large prompt pool;
+teacher outputs cached and mixed precision, so that a T4 trains only the double.
+
+**Other architectures.** FLUX-type transformers are measured the same way (`floor`, `drift`
+and distillation take a `transformer` denoiser). Two things differ, both open until measured: a
+guidance-distilled model (FLUX.1-dev's embedded guidance) runs one conditioned call per step,
+with no unconditioned half for a scale to amplify, so the mechanism that loses SD's prompts
+does not apply in that form; and their text encoders are large language models (FLUX.2
+[klein]: Qwen3), which an L2 double cuts at its peril (a Qwen3 0.6B L2 double kept 26 % of its
+next tokens, section 5b). The noise floor of one such pipeline is the cheap first measurement.
 
 **Licence.** An L2 double carries slices of the original's weights: it is a derivative, under
 the original's licence (the model card says so; L0/L1 doubles carry none).

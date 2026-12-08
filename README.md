@@ -98,7 +98,7 @@ can overflow; doubler marks inf/nan blocks and does not calibrate to them).
 |---|---|---|---|
 | **L0 shape** | random | classes, interface configs, tokenizer and chat template, scheduler, latent layout and statistics, read layers, dtype | **implemented** |
 | **L1 statistics** | random, calibrated | L0 + per-block activation scale, output scale (logit temperature), latent mean/std | **implemented** |
-| **L2 behaviour** | the original's, sliced (layers selected, channels and heads cut), then distilled against it | L1 + some of the original's behaviour (prompt following, settling, CFG response, next tokens), measured | **first version** |
+| **L2 behaviour** | the original's, sliced (layers selected, channels and heads cut), then distilled against it | L1 + measured behaviour: language models and encoders (next tokens, perplexity, output similarity); pipelines: text encoders, settling, seed spread, prompt and CFG response of about the original's size, but not where a prompt moves the picture | **implemented** |
 
 Behaviour is measured: `doubler stats` records how the original settles, responds to CFG,
 spreads over seeds and prompts (diffusion), its perplexity and answer lengths (language models)
@@ -107,7 +107,10 @@ with it. L0/L1 doubles show the baseline; L2 doubles are judged by it. An L2 dou
 original's weights in a local folder, and it is a derivative of the original (its licence
 applies). On a small language model trained here, a 2-of-4-layer L2 double keeps a perplexity
 of 4.7 where the original has 2.6 and an L1 double 300,000
-([docs/method.md](docs/method.md#5b-behaviour-measures-and-l2)).
+([docs/method.md](docs/method.md#5b-behaviour-measures-and-l2)). For diffusion pipelines, what an
+L2 double keeps and what it cannot (where a prompt moves the picture, which needs per-call
+errors near 0.5 %, measured with `doubler.floor`) is in
+[What L2 means for a pipeline](docs/method.md#what-l2-means-for-a-pipeline-030).
 
 ```python
 make("path/to/original-with-weights", level="L2", budget="300MB", stats="original.stats.json",

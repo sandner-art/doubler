@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0 (2026-12-08)
+
+**L2 for diffusion pipelines, defined by what it keeps.** Nine Kaggle runs on SD 1.5 and SDXL
+measured it: an L2 pipeline double keeps the interface, layout and latent statistics, its text
+encoders' outputs, a sampler that settles, the original's seed spread and a prompt and CFG
+response of about the original's size (SD 1.5, 15000 steps: 0.42x and 0.48x). It does not keep
+where a prompt moves the picture: that rides on the guidance direction, which needs per-call
+errors near 0.5 % (the noise floor); half of SD 1.5's UNet width reached 4.5 % in 15000 steps on
+the original's latents and 20 % on its own (drift), and never learned the guidance direction.
+
+- The report judges an L2 pipeline on settling (far at the start, within 0.1 at the last two
+  steps), seed spread, and prompt spread and CFG response within 4x of the original's (WARN
+  within 10x); prompt agreement is INFO. Language models and encoders are judged as before.
+- docs/method.md: "What L2 means for a pipeline": what it supports for testing tools and what
+  not; the drift of SD 1.5's 15000-step double; full width with fewer blocks as a research branch
+  (faster rather than smaller); FLUX-type transformers (guidance-distilled: no unconditioned half
+  to amplify; large language-model text encoders).
+- README: the L2 row.
+
 ## 0.3.0.dev10 (2026-12-07)
 
 After the eighth Kaggle run (the noise floor of SD 1.5 and SDXL): noise that leaves SD 1.5's

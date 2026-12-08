@@ -99,3 +99,34 @@ def test_prompt_agreement_ignores_the_shared_noise():
     s_noise_only = [list(noise[0]) for _ in range(3)]
     assert _agreement(t, s_same) == pytest.approx(1, abs=1e-6)  # same prompt effects, any scale
     assert _agreement(t, s_noise_only) is None  # no prompt effect at all: nothing to compare
+
+
+def test_l2_pipelines_are_judged_on_what_they_keep(monkeypatch):
+    """An L2 pipeline: settling, seed spread and a prompt / CFG response of about the original's
+    size are judged; where the prompt moves the picture (agreement) is reported."""
+    import math
+    from types import SimpleNamespace
+
+    import doubler.calibrate.behaviour as B
+    from doubler.report import Report
+
+    def compare(t, s):
+        return {"": {
+            "agreement": 0.10,
+            "settle": {"double": [1.0, 0.8, 0.4, 0.05, 0.0], "original": [1.0, 0.9, 0.85, 0.03, 0.0], "max_diff": 0.45},
+            "cfg": {"double": 0.41, "original": 0.85, "log2": math.log2(0.41 / 0.85)},
+            "prompt": {"double": 0.05, "original": 0.73, "log2": math.log2(0.05 / 0.73)},
+            "variety": {"double": 1.38, "original": 1.37, "log2": math.log2(1.38 / 1.37)},
+        }}  # fmt: skip
+
+    monkeypatch.setattr(B, "compare_behaviour", compare)
+    for level, want in (("L2", {"agreement": "info", "settle": "pass", "cfg": "pass", "prompt": "fail",
+                                "variety": "pass"}),
+                        ("L1", dict.fromkeys(("agreement", "settle", "cfg", "prompt", "variety"), "info"))):  # fmt: skip
+        got = []
+        ns = SimpleNamespace(
+            plan={},
+            add=lambda group, cid, status, detail, comp=".", got=got: got.append((cid, status)),
+        )
+        Report._behaviour_checks(ns, level, {}, {})
+        assert {k.split(".")[1]: v for k, v in got} == want, (level, got)

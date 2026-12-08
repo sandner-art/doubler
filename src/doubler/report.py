@@ -663,24 +663,43 @@ class Report:
             return INFO if not l2 else (PASS if ok else (WARN if near else FAIL))
 
         for comp, r in compare_behaviour(t_b, s_b).items():
+            # an L2 pipeline is judged on what it can keep (docs/method.md, "What L2 means for a
+            # pipeline"): a sampler that settles, the original's seed spread, a prompt and CFG
+            # response of about its size; where a prompt moves the picture (agreement) needs a
+            # per-call error near 0.5 % (the noise floor) and is reported, not judged
+            pipe = l2 and "settle" in r
             if "agreement" in r:
                 a = r["agreement"]
-                self.add("behaviour", "behaviour.agreement", judge(a >= 0.5, a >= 0.2),
+                self.add("behaviour", "behaviour.agreement", INFO if pipe else judge(a >= 0.5, a >= 0.2),
                          f"what each prompt changes in the final latents (8x8) agrees with the original: cosine {a:.2f}"
-                         + base, comp)  # fmt: skip
+                         + ("; L2 pipelines: reported, not judged (it needs per-call errors near 0.5 %, the noise "
+                            "floor)" if pipe else base), comp)  # fmt: skip
             if "settle" in r:
                 st = r["settle"]
                 curve = lambda c: " ".join(f"{v:.2f}" for v in c)  # noqa: E731
-                self.add("behaviour", "behaviour.settle", judge(st["max_diff"] <= 0.15, st["max_diff"] <= 0.3),
+                d = list(st["double"])
+                settles = len(d) >= 2 and d[0] >= 0.5 and max(d[-2:]) <= 0.1
+                self.add("behaviour", "behaviour.settle",
+                         (PASS if settles else FAIL) if pipe else judge(st["max_diff"] <= 0.15, st["max_diff"] <= 0.3),
                          f"distance to the final latents per step: {curve(st['double'])} "
-                         f"(original {curve(st['original'])})" + base, comp)  # fmt: skip
+                         f"(original {curve(st['original'])})"
+                         + ("; L2 pipelines: judged on settling (far at the start, within 0.1 at the last two "
+                            "steps), the path itself reported" if pipe else base), comp)  # fmt: skip
             for k, what in (("cfg", "guidance 1 moves the final latents"), ("variety", "seeds spread"),
                             ("prompt", "prompts spread, relative to seeds")):  # fmt: skip
                 if k in r:
                     x = r[k]
-                    self.add("behaviour", f"behaviour.{k}", judge(abs(x["log2"]) <= 0.5, abs(x["log2"]) <= 1),
+                    lg = x["log2"]
+                    if pipe and k in ("cfg", "prompt"):  # present and of about the original's size
+                        status, note = (
+                            (PASS if abs(lg) <= 2 else WARN if abs(lg) <= 3.3 else FAIL),
+                            ("; L2 pipelines: within 4x of the original's passes, 10x warns"),
+                        )
+                    else:
+                        status, note = judge(abs(lg) <= 0.5, abs(lg) <= 1), base
+                    self.add("behaviour", f"behaviour.{k}", status,
                              f"{what}: {x['double']:.3g} (original {x['original']:.3g}, "
-                             f"{2 ** x['log2']:.2f}x)" + base, comp)  # fmt: skip
+                             f"{2 ** lg:.2f}x)" + note, comp)  # fmt: skip
             if "nll" in r:
                 n = r["nll"]
                 note = "; tokens differ (vocabulary map): not comparable" if vocab else ""
