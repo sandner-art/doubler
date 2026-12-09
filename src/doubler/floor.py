@@ -58,20 +58,37 @@ def call_errors(model, ref_outs: list, calls: list, device, dtype) -> dict:
 
 def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), device: str | None = None,
                 dtype: str = "auto", offload: bool | str = False, variant: str | None = None,
-                seed: int = 0, n_calls: int = 24) -> dict:  # fmt: skip
+                seed: int = 0, n_calls: int = 24, target=None) -> dict:  # fmt: skip
     """Behaviour of a pipeline's original with noise in its denoiser's weights, per noise size
     (relative to each tensor's standard deviation): ``{"denoiser", "rows": [{"noise", "output",
     "contrast output", "guidance", "agreement", "prompt", "cfg", "variety"}, ...]}``; the first
-    row is the clean original against itself."""
-    from .calibrate.behaviour import collect_behaviour, compare_behaviour
+    row is the clean original against itself.
+
+    `target`: an original already loaded (a ``Target``, say the one the statistics used), left
+    open with its weights restored; otherwise the floor loads its own and closes it. FLUX.3
+    [klein] loaded twice in a row does not fit a Kaggle session's RAM."""
     from .calibrate.drive import Spec
     from .calibrate.stats import Target
-    from .distil import Recorder, _denoiser, _guided, _map, _outputs, _swap, _to, prompts
 
     spec = spec or Spec()
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     t0 = time.time()
-    t = Target(source, dtype=dtype, device=device, offload=offload, variant=variant)
+    own = target is None
+    t = target or Target(source, dtype=dtype, device=device, offload=offload, variant=variant)
+    try:
+        return _noise_floor(t, spec, levels, device, seed, n_calls, t0)
+    finally:
+        if own:
+            t.close()
+
+
+def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) -> dict:
+    from .calibrate.behaviour import collect_behaviour, compare_behaviour
+    from .calibrate.drive import Spec
+    from .calibrate.stats import ram
+    from .distil import Recorder, _denoiser, _guided, _map, _outputs, _swap, _to, prompts
+
+    log.info("noise floor: %s ready (%.0f s%s)", t.source, time.time() - t0, ram())
     name = _denoiser(t) if t.pipe is not None else None
     if name is None:
         raise ValueError("noise_floor: a diffusion pipeline with a UNet or transformer is needed")
@@ -117,14 +134,18 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
             t.release()
             row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
             rows.append(row)
-            log.info("noise floor: %g -> %s", sigma, {k: v for k, v in row.items() if k != "noise"})
+            log.info(
+                "noise floor: %g -> %s%s",
+                sigma,
+                {k: v for k, v in row.items() if k != "noise"},
+                ram(),
+            )
     finally:
         t.release()
         with torch.no_grad():
             for k, p in model.state_dict().items():
                 p.copy_(clean.get(k))
         clean.close()
-    t.close()
     return {"denoiser": name, "calls": len(calls), "seconds": round(time.time() - t0), "rows": rows}
 
 

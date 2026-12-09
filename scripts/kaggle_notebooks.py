@@ -181,6 +181,7 @@ for noisy in ("httpx", "httpcore", "urllib3", "filelock"):
 from doubler import make
 from doubler.api import refine
 from doubler.calibrate import Spec, collect, load, save
+from doubler.calibrate.stats import Target
 from doubler.distil import needs_refining
 
 SPEC = Spec(size=SIZE, steps=STEPS)
@@ -279,7 +280,7 @@ for m in PLAN:
     if have_stats and not need_l2 and not need_floor and not need_drift:
         rec["stats"] = "ok (from an earlier run)"
         continue
-    folder = None
+    folder, tgt = None, None
     try:
         print(f"\\n=== {m['id']}: downloading", flush=True)
         if m["entry"] is not None:
@@ -305,8 +306,10 @@ for m in PLAN:
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(f, dst)
                 print(f"=== {m['id']}: configs saved to {cfg_out}", flush=True)
+            if need_floor:  # one copy of the original for statistics and floor (FLUX.3: 21 GB of 34)
+                tgt = Target(folder, m["stats_dtype"], DEVICE, offload, variant=m["variant"])
             st = collect(folder, SPEC, dtype=m["stats_dtype"], device=DEVICE, offload=offload,
-                         variant=m["variant"], behaviour=BEHAVIOUR)
+                         variant=m["variant"], behaviour=BEHAVIOUR, target=tgt)
             st["source"], st["revision"] = m["repo"], m["revision"]
             save(st, stats_path(m))
             rec["stats_s"] = round(time.time() - t0) - rec["download_s"]
@@ -317,7 +320,7 @@ for m in PLAN:
             print(f"=== {m['id']}: noise floor {NOISE_FLOOR}", flush=True)
             try:
                 fl = noise_floor(folder, SPEC, levels=NOISE_FLOOR, dtype=m["stats_dtype"], device=DEVICE,
-                                 offload=offload, variant=m["variant"])
+                                 offload=offload, variant=m["variant"], target=tgt)
                 floor_path(m).write_text(json.dumps(fl, indent=1))
                 rec["floor"] = fl["rows"]
                 for row in fl["rows"]:
@@ -325,6 +328,10 @@ for m in PLAN:
             except Exception as ex:
                 rec["floor_error"] = f"{type(ex).__name__}: {ex}"
                 traceback.print_exc()
+            finally:
+                if tgt is not None:
+                    tgt.close()
+                    tgt = None
         for init in L2_INITS if need_l2 else []:
             tag = l2_tag(init)
             if (double_dir(m, tag) / "fidelity.json").exists():
@@ -382,6 +389,8 @@ for m in PLAN:
         rec["error"] = f"stats: {type(ex).__name__}: {ex}"
         traceback.print_exc()
     finally:
+        if tgt is not None:  # statistics failed before the floor
+            tgt.close()
         if folder is not None and not KEEP_DOWNLOADS and str(folder).startswith(str(TEMP)):
             shutil.rmtree(folder, ignore_errors=True)
         gc.collect()

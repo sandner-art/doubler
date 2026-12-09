@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1.dev6
+
+- Fix: with 0.3.1.dev5 the noise floor of FLUX.3 [klein] ran the Kaggle session out of RAM
+  (34 GB) as it loaded the original a second time, after the statistics. The statistics' copy
+  was freed, but glibc kept its memory for the process (a local test: all 0.6 GB of a 0.6 GB
+  model after closing it). `noise_floor(..., target=)` now takes an original already loaded, and
+  the notebooks load each original once for statistics and floor. `Target.close()` also hands
+  freed memory back to the system (`malloc_trim`).
+- The statistics, behaviour and noise floor log lines show the machine's RAM in use.
+
 ## 0.3.1.dev5
 
 - Fix: the noise floor of FLUX.3 [klein] ran out of GPU memory after its statistics had run.

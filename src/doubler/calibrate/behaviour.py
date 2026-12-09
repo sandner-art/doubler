@@ -57,7 +57,7 @@ def _rl(t: torch.Tensor) -> list:
 # --------------------------------------------------------------------------- collect
 def collect_behaviour(t, spec: Spec) -> dict:
     """Behaviour of the model a `Target` holds (see the module docstring)."""
-    from .stats import _vision_only, is_dual
+    from .stats import _vision_only, is_dual, ram
 
     t0 = time.time()
     with torch.no_grad():
@@ -71,7 +71,7 @@ def collect_behaviour(t, spec: Spec) -> dict:
                 elif is_dual(m) or _vision_only(m) or t.tokenizer is not None:
                     out[n or "."] = {"kind": "encoder", **_encoder(m, t, spec)}
             out = {"kind": "models", "components": out}
-    log.info("behaviour: measured (%.0f s)", time.time() - t0)
+    log.info("behaviour: measured (%.0f s%s)", time.time() - t0, ram())
     return out
 
 

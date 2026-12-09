@@ -555,3 +555,25 @@ def test_close_frees_an_original_before_the_next_loads(monkeypatch, tmp_path):
     t.close()
     assert seen == ["disabled"] and t.modules == {} and t.pipe is None and t.manager is None
     t.close()  # twice is harmless
+
+
+def test_statistics_and_noise_floor_share_one_original(tmp_path):
+    """The notebook loads an original once for its statistics and noise floor (FLUX.3 [klein]
+    twice does not fit a Kaggle session's RAM): the floor leaves a Target it was given open,
+    with every weight back as it was, and closes only one it loaded itself."""
+    from doubler.calibrate import Spec, collect
+    from doubler.calibrate.stats import Target, ram
+    from doubler.floor import noise_floor
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    spec = Spec(prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2)
+    t = Target(src)
+    before = {k: v.clone() for k, v in t.modules["unet"].state_dict().items()}
+    collect(src, spec, target=t, behaviour=True)
+    r = noise_floor(src, spec, levels=(0.1,), n_calls=4, target=t)
+    assert len(r["rows"]) == 2 and r["rows"][1]["output"] > 0
+    assert t.pipe is not None and "unet" in t.modules  # still open
+    after = t.modules["unet"].state_dict()
+    assert all(torch.equal(before[k], after[k]) for k in before)
+    t.close()
+    assert ram().startswith(", RAM ") and " of " in ram()

@@ -37,6 +37,33 @@ def _is_cuda(device) -> bool:
     return torch.device(device).type == "cuda"
 
 
+def _trim() -> None:
+    """Hand freed memory back to the system. glibc keeps what a closed original's tensors used
+    for the process (a test: all 0.6 GB of a 0.6 GB model), which the next model may or may not
+    reuse; with FLUX.3 [klein]'s 21 GB in a 34 GB session there is no room to find out."""
+    import ctypes
+    import sys
+
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(Exception):
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
+def ram() -> str:
+    """``", RAM 21.3 of 33.6 GB"``: the machine's memory in use, for log lines; empty where
+    /proc/meminfo is missing."""
+    try:
+        info = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k] = int(v.split()[0]) * 1024
+        used = info["MemTotal"] - info["MemAvailable"]
+        return f", RAM {used / 1024**3:.1f} of {info['MemTotal'] / 1024**3:.1f} GB"
+    except Exception:  # noqa: BLE001 - not Linux, or a /proc we cannot read
+        return ""
+
+
 class Target:
     """A model folder or Hub repo with weights, loaded to be driven like an app drives it."""
 
@@ -175,6 +202,7 @@ class Target:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        _trim()
 
     def driven(self) -> dict[str, torch.nn.Module]:
         """Components the driver runs (not VAEs, not safety checkers, not undriven denoisers)."""
@@ -253,13 +281,19 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
 
 
 def _collect(t: Target, spec, behaviour: bool, t0: float, variant) -> dict:
-    log.info("stats: %s loaded (%s, %s, %.0f s); %d prompts x %d steps at %d px", t.source,
-             str(t.dtype).replace("torch.", ""), t.device, time.time() - t0, len(spec.prompts), spec.steps, spec.size)  # fmt: skip
+    log.info("stats: %s loaded (%s, %s, %.0f s%s); %d prompts x %d steps at %d px", t.source,
+             str(t.dtype).replace("torch.", ""), t.device, time.time() - t0, ram(), len(spec.prompts), spec.steps,
+             spec.size)  # fmt: skip
     comps: dict[str, dict] = {}
     driven = t.driven()
     with recording(driven) as (recs, outs, _):
         t.drive(spec)
-    log.info("stats: %s driven (%.0f s)", ", ".join(n or "model" for n in driven), time.time() - t0)
+    log.info(
+        "stats: %s driven (%.0f s%s)",
+        ", ".join(n or "model" for n in driven),
+        time.time() - t0,
+        ram(),
+    )
     for n, m in driven.items():
         comps[n or "."] = {
             "class": type(m).__name__,
