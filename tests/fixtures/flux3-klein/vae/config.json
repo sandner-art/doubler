@@ -1,6 +1,6 @@
 {
   "_class_name": "AutoencoderKLFlux2",
-  "_diffusers_version": "0.43.0",
+  "_diffusers_version": "0.41.0.dev0",
   "act_fn": "silu",
   "batch_norm_eps": 0.0001,
   "batch_norm_momentum": 0.1,
@@ -17,6 +17,7 @@
     "DownEncoderBlock2D",
     "DownEncoderBlock2D"
   ],
+  "force_upcast": true,
   "in_channels": 3,
   "latent_channels": 32,
   "layers_per_block": 2,

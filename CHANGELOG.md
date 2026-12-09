@@ -2,6 +2,11 @@
 
 ## 0.3.1.dev4
 
+- Test fixtures: FLUX.3 [klein] and its base carry the published configs, tokenizer and chat
+  template (fetched on Kaggle; the weight files stay headers-only stubs), in place of configs
+  made from class defaults. They differ in the prompt upsampler entries (another repo), the
+  text encoder's transformers-4.57 config format (`rope_scaling`, tied embeddings), the base's
+  `flow_map` and the VAE's `force_upcast`.
 - Fix: FLUX.3 [klein]'s published `modular_model_index.json` points its prompt upsampler and
   that model's processor at another repo (`-pup`, 18.8 GB, not downloaded). Doubler marked them
   external but still tried to load the processor from a folder that is not there. Components of

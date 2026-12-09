@@ -1,15 +1,7 @@
 {
   "_blocks_class_name": "Flux3AutoBlocks",
   "_class_name": "Flux3ModularPipeline",
-  "_diffusers_version": "0.43.0",
-  "prompt_upsampler": [
-    null,
-    null
-  ],
-  "prompt_upsampler_processor": [
-    null,
-    null
-  ],
+  "_diffusers_version": "0.41.0.dev0",
   "text_encoder": [
     "transformers",
     "Qwen3VLForConditionalGeneration",
@@ -62,6 +54,34 @@
       "type_hint": [
         "diffusers",
         "AutoencoderKLFlux2"
+      ],
+      "variant": null
+    }
+  ],
+  "prompt_upsampler": [
+    "transformers",
+    "Qwen3_5ForConditionalGeneration",
+    {
+      "pretrained_model_name_or_path": "black-forest-labs/flux-3-image-klein-pup",
+      "revision": null,
+      "subfolder": "",
+      "type_hint": [
+        "transformers",
+        "Qwen3_5ForConditionalGeneration"
+      ],
+      "variant": null
+    }
+  ],
+  "prompt_upsampler_processor": [
+    "transformers",
+    "AutoProcessor",
+    {
+      "pretrained_model_name_or_path": "black-forest-labs/flux-3-image-klein-pup",
+      "revision": null,
+      "subfolder": "",
+      "type_hint": [
+        "transformers",
+        "AutoProcessor"
       ],
       "variant": null
     }

@@ -106,7 +106,9 @@ def test_flux3_modular_reads_32_layers():
     )
     assert te["vision_config"]["out_hidden_size"] == te["text_config"]["hidden_size"]
     hd = te["text_config"]["head_dim"]
-    assert sum(te["text_config"]["rope_parameters"]["mrope_section"]) == hd // 2
+    # the published config is transformers 4.57's (rope_scaling); transformers 5 writes rope_parameters
+    rope = te["text_config"].get("rope_parameters") or te["text_config"]["rope_scaling"]
+    assert sum(rope["mrope_section"]) == hd // 2
 
 
 def test_flux2_vae_statistics_are_planned_for_copying():

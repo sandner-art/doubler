@@ -1,6 +1,6 @@
 {
   "_class_name": "Flux3Transformer2DModel",
-  "_diffusers_version": "0.43.0",
+  "_diffusers_version": "0.41.0.dev0",
   "attention_head_dim": 128,
   "axes_dims_rope": [
     32,
