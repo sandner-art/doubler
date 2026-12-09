@@ -97,6 +97,7 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
             if sw is not None:
                 bs = next(iter(_outputs(model(*_map(a, to), **_map(sw, to))).values())).float()
             refs.append((b, bs))
+    t.release()  # the denoiser ran by itself: back to offload before the pipeline runs
     base = collect_behaviour(t, spec)
     rows = [{"noise": 0.0, "output": 0.0, "contrast output": 0.0,
              "guidance": 0.0 if any(_guided(a, k) for a, k in calls) else None,
@@ -115,10 +116,12 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
                     n = torch.randn(c.shape, generator=gen)
                     p.copy_((c + sigma * float(c.std()) * n).to(p.dtype))
             row = {"noise": sigma, **call_errors(model, refs, calls, device, p_dtype)}
+            t.release()
             row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
             rows.append(row)
             log.info("noise floor: %g -> %s", sigma, {k: v for k, v in row.items() if k != "noise"})
     finally:
+        t.release()
         with torch.no_grad():
             for k, p in model.state_dict().items():
                 p.copy_(clean[k])

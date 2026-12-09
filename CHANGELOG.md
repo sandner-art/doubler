@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1.dev1
+
+- Fix: the noise floor ran out of GPU memory on FLUX.2 [klein] 4B with model offload (a T4):
+  the transformer, replayed by itself, stayed on the GPU when the pipeline loaded its 8 GB
+  Qwen3 text encoder beside it. `Target.release()` hands every component back to offload after
+  direct calls (noise floor, head selection).
+
 ## 0.3.1.dev0
 
 - The Zenodo DOI for all versions, 10.5281/zenodo.24986750: README badge and "Cite" section,

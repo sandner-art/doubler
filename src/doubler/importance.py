@@ -164,6 +164,7 @@ def choose(double_dir, source, spec=None, fold: bool = False, device: str | None
         calls = [calls[round(i * (len(calls) - 1) / (n_calls - 1))] for i in range(n_calls)]
     t_dtype = next(model.parameters()).dtype
     scores = score_units(model, calls, plan, device, t_dtype, contrast)
+    teacher.release()
     sel: dict = {"units": {w: list(v) for w, v in plan.items()}, "scores": scores}
     key = "merged" if fold else "chosen"
     sel[key] = {}

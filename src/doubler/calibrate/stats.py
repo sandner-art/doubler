@@ -111,6 +111,21 @@ class Target:
         return None
 
     # ------------------------------------------------------------------ driving
+    def release(self) -> None:
+        """Hand every component back to model offload after calling one directly.
+
+        Model offload moves a component to the GPU when it runs and back only when the
+        pipeline's next component runs. A component called by itself (a denoiser's recorded
+        calls, replayed) stays on the GPU, and the pipeline's next run loads its text encoder
+        beside it: FLUX.2 [klein]'s 8 GB transformer and 8 GB Qwen3 encoder do not fit a T4
+        together. No-op without model offload."""
+        if self.pipe is not None and self.offload in (True, "model"):
+            free = getattr(self.pipe, "maybe_free_model_hooks", None)
+            if free is not None:
+                free()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def driven(self) -> dict[str, torch.nn.Module]:
         """Components the driver runs (not VAEs, not safety checkers, not undriven denoisers)."""
         out = {}

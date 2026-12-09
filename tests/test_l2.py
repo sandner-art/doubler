@@ -458,3 +458,20 @@ def test_noise_floor_of_a_transformer_pipeline(name, tmp_path):
     clean, noisy = r["rows"]
     assert r["denoiser"] == "transformer" and abs(clean["agreement"] - 1) < 1e-6
     assert noisy["output"] > 0 and noisy["contrast output"] is not None
+
+
+def test_release_hands_components_back_to_model_offload():
+    """A denoiser replayed by itself stays on the GPU under model offload; release() frees it
+    before the pipeline runs again (FLUX.2 [klein] on a T4), and does nothing otherwise."""
+    from types import SimpleNamespace
+
+    from doubler.calibrate.stats import Target
+
+    calls = []
+    pipe = SimpleNamespace(maybe_free_model_hooks=lambda: calls.append("freed"))
+    for offload, want in (("model", ["freed"]), (True, ["freed"]), (False, []), ("sequential", [])):
+        calls.clear()
+        t = Target.__new__(Target)
+        t.pipe, t.offload = pipe, offload
+        t.release()
+        assert calls == want, offload
