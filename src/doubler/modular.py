@@ -58,6 +58,9 @@ def blocks_for(layout: Layout):
 
     idx = layout.index or {}
     absent = {k for k, v in idx.items() if isinstance(v, list) and v and v[0] is None}
+    # entries that point at another repo, not shipped here (FLUX.3's prompt upsampler and its
+    # processor: black-forest-labs/flux-3-image-klein-pup, 18.8 GB, not downloaded)
+    absent |= {k for k, c in layout.components.items() if c.external}
     blocks = getattr(diffusers, layout.pipeline_class)()
     for name, sb in list((getattr(blocks, "sub_blocks", None) or {}).items()):
         need = {c.name for c in getattr(sb, "expected_components", [])}
@@ -84,6 +87,8 @@ def load(
         else:
             comps[name] = cls.from_pretrained(str(path), dtype=dtype, **sub).to(device)
     for name, comp in layout.components.items():
+        if comp.external:  # another repo's, not in this folder: its sub-blocks are dropped
+            continue
         if comp.kind in ("tokenizer", "processor") and name not in comps:
             comps[name] = processor(path / comp.subfolder if comp.subfolder else path)
     pipe.update_components(**comps)

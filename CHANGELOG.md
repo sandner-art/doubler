@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1.dev4
+
+- Fix: FLUX.3 [klein]'s published `modular_model_index.json` points its prompt upsampler and
+  that model's processor at another repo (`-pup`, 18.8 GB, not downloaded). Doubler marked them
+  external but still tried to load the processor from a folder that is not there. Components of
+  another repo are now left out, with the pipeline blocks that need them. doubler's fixtures,
+  made from class defaults, had both entries empty and never took this path.
+
 ## 0.3.1.dev3
 
 - Fix: a modular pipeline (FLUX.3 [klein]) ignored `offload` and went to the GPU whole (20 GB on

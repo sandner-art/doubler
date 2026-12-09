@@ -503,3 +503,27 @@ def test_modular_pipelines_offload_through_a_components_manager(monkeypatch, tmp
     )
     plain = S.Target(src, device="cpu", offload=False)
     assert plain.manager is None
+
+
+def test_modular_components_from_another_repo_are_left_out(tmp_path):
+    """FLUX.3 [klein]'s published index points its prompt upsampler and that model's processor
+    at another repo (-pup), which is not downloaded: the pipeline loads and runs without them."""
+    from pathlib import Path
+
+    from doubler.calibrate import Spec, collect
+
+    src = Path(teacher(fixture_path("flux3-klein"), tmp_path / "o", budget="120MB", min_layers=2))
+    idx_path = src / "modular_model_index.json"
+    idx = json.loads(idx_path.read_text())
+    for name, (lib, cls) in {"prompt_upsampler": ("transformers", "Qwen3VLForConditionalGeneration"),
+                             "prompt_upsampler_processor": ("transformers", "Qwen3VLProcessor")}.items():  # fmt: skip
+        idx[name] = [lib, cls, {"pretrained_model_name_or_path": "black-forest-labs/flux-3-image-klein-pup",
+                                "revision": None, "subfolder": name, "type_hint": [lib, cls], "variant": None}]  # fmt: skip
+    idx_path.write_text(json.dumps(idx, indent=2))
+    assert not (src / "prompt_upsampler_processor").exists()
+    st = collect(
+        src,
+        Spec(prompts=("a red fox",), size=128, steps=2, images=1, behaviour_steps=2),
+        behaviour=True,
+    )
+    assert "transformer" in st["components"] and st.get("behaviour")

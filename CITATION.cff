@@ -19,7 +19,7 @@ identifiers:
     value: 10.5281/zenodo.24986750
     description: "All versions (Zenodo concept DOI)"
 license: Apache-2.0
-version: 0.3.1.dev3
+version: 0.3.1.dev4
 date-released: "2026-12-09"
 keywords:
   - test doubles
