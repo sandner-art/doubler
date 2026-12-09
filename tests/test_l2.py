@@ -475,3 +475,31 @@ def test_release_hands_components_back_to_model_offload():
         t.pipe, t.offload = pipe, offload
         t.release()
         assert calls == want, offload
+
+
+def test_modular_pipelines_offload_through_a_components_manager(monkeypatch, tmp_path):
+    """Under offload on a GPU a modular pipeline (FLUX.3 [klein]) keeps its models on the CPU and
+    registers every one with diffusers' ComponentsManager, which moves them as they run."""
+    import diffusers
+
+    import doubler.calibrate.stats as S
+
+    seen = {}
+
+    class FakeManager:
+        def add(self, name, module, collection=None):
+            seen.setdefault("added", []).append((name, next(module.parameters()).device.type))
+
+        def enable_auto_cpu_offload(self, device=None, memory_reserve_margin=None):
+            seen["enabled"] = (str(device), memory_reserve_margin)
+
+    monkeypatch.setattr(S, "_is_cuda", lambda device: True)
+    monkeypatch.setattr(diffusers, "ComponentsManager", FakeManager)
+    src = teacher(fixture_path("flux3-klein"), tmp_path / "o", budget="120MB", min_layers=2)
+    t = S.Target(src, device="cpu", offload="model")
+    assert t.manager is not None and seen["enabled"] == ("cpu", "1GB")
+    assert {n for n, _ in seen["added"]} == set(t.modules) and all(
+        d == "cpu" for _, d in seen["added"]
+    )
+    plain = S.Target(src, device="cpu", offload=False)
+    assert plain.manager is None

@@ -130,47 +130,61 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
 
 class _Clean:
     """The denoiser's clean weights while the floor perturbs them: on the CPU, or, for a model
-    over `on_disk` bytes, in a temporary safetensors file read back tensor by tensor (FLUX.3
-    [klein]: an 11 GB transformer and a 9 GB text encoder already fill most of a Kaggle
-    session's 30 GB of RAM under model offload)."""
+    over `on_disk` bytes, in temporary safetensors shards of about `shard` bytes read back tensor
+    by tensor (FLUX.3 [klein]: an 11 GB transformer and a 9 GB text encoder already fill most of
+    a Kaggle session's 30 GB of RAM; the shards keep at most one in RAM while saving)."""
 
-    def __init__(self, model, on_disk: int = 2 * 1024**3):
+    def __init__(self, model, on_disk: int = 2 * 1024**3, shard: int = 1024**3):
         import os
         import tempfile
 
         sd = model.state_dict()
         size = sum(v.numel() * v.element_size() for v in sd.values())
-        self.path = self.file = None
-        if size > on_disk:
-            from safetensors import safe_open
-            from safetensors.torch import save_file
-
-            fd, self.path = tempfile.mkstemp(suffix=".safetensors", dir=os.environ.get("TMPDIR"))
-            os.close(fd)
-            out, seen = {}, set()
-            for k, v in sd.items():  # views of the offloaded weights, not copies; tied ones cloned
-                v = v.detach().to("cpu").contiguous()
-                if v.data_ptr() in seen:
-                    v = v.clone()
-                seen.add(v.data_ptr())
-                out[k] = v
-            save_file(out, self.path)
-            del out
-            self.file = safe_open(self.path, "pt")
-            self.ram = None
-        else:
+        self.dir = None
+        self.where: dict[str, int] = {}
+        self.files: list = []
+        if size <= on_disk:
             self.ram = {k: v.detach().to("cpu", copy=True) for k, v in sd.items()}
+            return
+        from safetensors import safe_open
+        from safetensors.torch import save_file
+
+        self.ram = None
+        self.dir = tempfile.mkdtemp(prefix="doubler-clean-", dir=os.environ.get("TMPDIR"))
+        part, n, seen = {}, 0, set()
+
+        def flush():
+            nonlocal part, n
+            if part:
+                path = os.path.join(self.dir, f"{len(self.files)}.safetensors")
+                save_file(part, path)
+                for k in part:
+                    self.where[k] = len(self.files)
+                self.files.append(path)
+            part, n = {}, 0
+
+        for k, v in sd.items():
+            v = v.detach().to("cpu").contiguous()  # a view when offloaded, a copy from the GPU
+            if v.data_ptr() in seen:  # tied weights
+                v = v.clone()
+            seen.add(v.data_ptr())
+            part[k] = v
+            n += v.numel() * v.element_size()
+            if n >= shard:
+                flush()
+        flush()
+        self.files = [safe_open(f, "pt") for f in self.files]
 
     def get(self, k: str) -> torch.Tensor:
-        return self.ram[k] if self.ram is not None else self.file.get_tensor(k)
+        return self.ram[k] if self.ram is not None else self.files[self.where[k]].get_tensor(k)
 
     def close(self) -> None:
-        import os
+        import shutil
 
-        self.file = None
-        if self.path:
-            os.unlink(self.path)
-            self.path = None
+        self.files = []
+        if self.dir:
+            shutil.rmtree(self.dir, ignore_errors=True)
+            self.dir = None
 
 
 def _flat(cmp: dict) -> dict:

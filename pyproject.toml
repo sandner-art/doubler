@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "doubler"
-version = "0.3.1.dev2"
+version = "0.3.1.dev3"
 description = "Small, measured doubles of diffusion and language models: same code paths, same layouts, a fidelity report."
 authors = [{ name = "Daniel Sandner", email = "news@sandner.art" }]
 license = "Apache-2.0"

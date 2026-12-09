@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1.dev3
+
+- Fix: a modular pipeline (FLUX.3 [klein]) ignored `offload` and went to the GPU whole (20 GB on
+  a 14.5 GB T4: out of memory while collecting statistics). Under offload on a GPU its models
+  now stay on the CPU and every one is registered with diffusers' `ComponentsManager`, whose
+  automatic offload moves each to the GPU as it runs.
+- The noise floor saves a large model's clean weights in 1 GB shards, so that at most one shard
+  is in RAM while saving (a transformer still on the GPU is copied off shard by shard).
+
 ## 0.3.1.dev2
 
 - `notebooks/doubler_kaggle_floor_flux3.ipynb`: the noise floor of FLUX.3 [klein] and its

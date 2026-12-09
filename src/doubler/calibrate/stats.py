@@ -32,6 +32,10 @@ def is_vae(module) -> bool:
     return hasattr(module, "encode") and hasattr(module, "decode") and hasattr(module, "encoder")
 
 
+def _is_cuda(device) -> bool:
+    return torch.device(device).type == "cuda"
+
+
 class Target:
     """A model folder or Hub repo with weights, loaded to be driven like an app drives it."""
 
@@ -52,6 +56,7 @@ class Target:
             torch, torch_dtype_name(dtype) if dtype and dtype != "auto" else self._dtype()
         )
         self.modules: dict[str, torch.nn.Module] = {}
+        self.manager = None  # a modular pipeline's ComponentsManager, under offload
         self.pipe = self.tokenizer = None
         kind = self.layout.kind
         kw = {"token": token, "revision": revision} if not self.snap.is_local else {}
@@ -73,6 +78,11 @@ class Target:
                 if isinstance(m, torch.nn.Module):
                     self.modules[n] = m
         else:
+            # a modular pipeline under offload: the models stay on the CPU and diffusers'
+            # ComponentsManager moves each to the GPU when it runs, others back when it needs
+            # the room (FLUX.3 [klein]: an 11 GB transformer and a 9 GB text encoder, a 14.5 GB T4)
+            managed = kind == "modular-pipeline" and offload and _is_cuda(device)
+            place = "cpu" if managed else device
             for n, comp in self.layout.models.items():
                 cls = resolve_class(comp.library, comp.class_name)
                 sub = {"subfolder": comp.subfolder} if comp.subfolder else {}
@@ -81,14 +91,23 @@ class Target:
                     m = cls.from_pretrained(self.source, torch_dtype=dt, **sub, **kw)
                 else:
                     m = cls.from_pretrained(self.source, dtype=self.dtype, **sub, **kw)
-                self.modules[n] = m.to(device).eval()
+                self.modules[n] = m.to(place).eval()
             self.tokenizer = self._tokenizer()
             if kind == "modular-pipeline":
                 from ..modular import load as load_modular
 
                 self.pipe = load_modular(
-                    self.snap.root, self.layout, self.dtype, device, self.modules
+                    self.snap.root, self.layout, self.dtype, place, self.modules
                 )
+                if managed:
+                    from diffusers import ComponentsManager
+
+                    # every model, not only those diffusers loaded itself: the pipeline takes
+                    # its execution device from its models' hooks
+                    self.manager = ComponentsManager()
+                    for n, m in self.modules.items():
+                        self.manager.add(n or "model", m)
+                    self.manager.enable_auto_cpu_offload(device=device, memory_reserve_margin="1GB")
 
     def _dtype(self) -> str:
         best = None
@@ -119,7 +138,11 @@ class Target:
         calls, replayed) stays on the GPU, and the pipeline's next run loads its text encoder
         beside it: FLUX.2 [klein]'s 8 GB transformer and 8 GB Qwen3 encoder do not fit a T4
         together. No-op without model offload."""
-        if self.pipe is not None and self.offload in (True, "model"):
+        if (
+            getattr(self, "manager", None) is not None
+        ):  # it moves models aside itself when another needs the room
+            pass
+        elif self.pipe is not None and self.offload in (True, "model"):
             free = getattr(self.pipe, "maybe_free_model_hooks", None)
             if free is not None:
                 free()
