@@ -433,7 +433,7 @@ def test_drift_measures_a_double_where_it_runs(tmp_path):
         )
 
 
-@pytest.mark.parametrize("name", ["flux2-klein", "flux1-dev"])
+@pytest.mark.parametrize("name", ["flux2-klein", "flux1-dev", "flux3-klein", "flux3-klein-base"])
 def test_noise_floor_of_a_transformer_pipeline(name, tmp_path):
     """FLUX-type denoisers take their latents as keywords; the floor measures them all the same
     (guidance only where a call carries an unconditioned half)."""

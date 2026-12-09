@@ -55,6 +55,10 @@ BUDGET = "50MB"         # size of each double
 VOCAB = None            # e.g. 8192: vocabulary maps for LLM-encoded pipelines
 MAKE_DOUBLES = True     # L0 + L1 doubles and their reports, next to the statistics
 KEEP_DOWNLOADS = False  # delete each original after its statistics (disk)
+EXTRA_PIP = []          # packages to upgrade with doubler, e.g. ["diffusers>=0.43"] (Kaggle's image
+                        # keeps its own diffusers unless asked)
+SAVE_CONFIGS = False    # copy each original's configs and tokenizer files (not its weights) into the
+                        # results, as doubler's test fixtures are made
 ZIP_WEIGHTS = False     # the zip holds statistics, reports and configs; True adds the doubles' weights
 BEHAVIOUR = True        # also measure what each original does (settling, CFG, prompts, perplexity...)
 RESULTS = "doubler-results"  # name of the zip and of the summary's heading
@@ -83,7 +87,7 @@ L2_FROM = ""            # a folder of earlier doubles to measure instead of maki
     ),
     code("""
 import subprocess, sys
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", f"doubler[all] @ {DOUBLER}"], check=True)
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", f"doubler[all] @ {DOUBLER}", *EXTRA_PIP], check=True)
 import torch, diffusers, transformers, doubler
 print("doubler", doubler.__version__, "| torch", torch.__version__, "| diffusers", diffusers.__version__,
       "| transformers", transformers.__version__)
@@ -292,6 +296,15 @@ for m in PLAN:
             rec["stats"] = "ok (from an earlier run)"
         else:
             print(f"=== {m['id']}: statistics in {m['stats_dtype']}, offload {m['offload']}", flush=True)
+            if SAVE_CONFIGS:  # configs, tokenizers, indexes: everything but weights
+                cfg_out = WORK / "configs" / m["id"]
+                for f in folder.rglob("*"):
+                    if f.is_file() and f.suffix in (".json", ".txt", ".model", ".jinja", ".tiktoken") \
+                            and not f.name.endswith(".index.json") and f.stat().st_size < 50_000_000:
+                        dst = cfg_out / f.relative_to(folder)
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(f, dst)
+                print(f"=== {m['id']}: configs saved to {cfg_out}", flush=True)
             st = collect(folder, SPEC, dtype=m["stats_dtype"], device=DEVICE, offload=offload,
                          variant=m["variant"], behaviour=BEHAVIOUR)
             st["source"], st["revision"] = m["repo"], m["revision"]
@@ -438,7 +451,8 @@ zip_path = WORK / f"{RESULTS}.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
     for p in [WORK / "summary.md", WORK / "log.json", *sorted((WORK / "stats").glob("*.json")),
               *sorted(p for p in (WORK / "doubles").rglob("*")
-                      if p.is_file() and (ZIP_WEIGHTS or p.suffix not in (".safetensors", ".bin", ".gguf")))]:
+                      if p.is_file() and (ZIP_WEIGHTS or p.suffix not in (".safetensors", ".bin", ".gguf"))),
+              *sorted(p for p in (WORK / "configs").rglob("*") if p.is_file())]:
         z.write(p, p.relative_to(WORK))
 print(zip_path, f"{zip_path.stat().st_size / 1e6:.0f} MB")
 # a download link while the session runs; in a saved version the zip is in the Output tab
@@ -660,4 +674,40 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_floor_flux.ipynb",
+)
+
+FLOOR_FLUX3 = """
+# doubler on Kaggle: the noise floor of FLUX.3 [klein] (distilled and base)
+FLUX.2 [klein] 4B, which makes no unconditioned calls, keeps where a prompt moves its picture at ten times the per-call error SD 1.5 and SDXL can bear (`doubler_kaggle_floor_flux`): classifier-free guidance is what multiplies a double's errors. FLUX.3 [klein] comes in two forms with one architecture: the distilled model and the undistilled **base**. If the base runs classifier-free guidance and the distilled model does not, the pair is a controlled test of that finding: same weights' layout, guidance or not.
+
+For each, the original's transformer gets Gaussian noise of 0.3 % to 30 % of each tensor's spread, and the summary lists the per-call errors (output, prompt contrast, and guidance, empty if the pipeline makes no unconditioned calls in one batch) next to the behaviour measures of the noisy original against the clean one. The real configs and tokenizer files are saved too (`configs/`), so that doubler's FLUX.3 test fixtures, made from class defaults, can be replaced by the published ones. No doubles are made.
+
+**Before running:** accept the FLUX Kommunity License on the model's Hugging Face page with your account, and put your token in Add-ons → Secrets as `HF_TOKEN`. Each model is about 20 GB in bfloat16 (an 11 GB transformer and a Qwen3-VL-4B text encoder): it runs with model offload, its clean weights are kept on disk, and the T4 emulates bfloat16, so each floor takes 1.5 to 2 hours. Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All. About 4 hours.
+
+Output, in `/kaggle/working`: `doubler-floor-flux3.zip` with the statistics and floors (`stats/`), the configs (`configs/`) and `summary.md`. Send the zip back.
+"""
+write(
+    variant(
+        cells,
+        FLOOR_FLUX3,
+        [
+            (
+                "MODELS = [" + full_models + "]",
+                'MODELS = [\n    "flux3-klein",\n    "flux3-klein-base",\n]',
+            ),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ("MAKE_L2 = True ", "MAKE_L2 = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-floor-flux3"'),
+            (
+                "NOISE_FLOOR = []        ",
+                "NOISE_FLOOR = [0.003, 0.01, 0.03, 0.1, 0.3]\n                        ",
+            ),
+            (
+                "EXTRA_PIP = []          ",
+                'EXTRA_PIP = ["diffusers>=0.43"]\n                        ',
+            ),
+            ("SAVE_CONFIGS = False    ", "SAVE_CONFIGS = True     "),
+        ],
+    ),
+    "notebooks/doubler_kaggle_floor_flux3.ipynb",
 )

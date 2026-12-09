@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1.dev2
+
+- `notebooks/doubler_kaggle_floor_flux3.ipynb`: the noise floor of FLUX.3 [klein] and its
+  undistilled base, which runs classifier-free guidance: one architecture with and without
+  guidance. It saves the published configs (`SAVE_CONFIGS`), to replace doubler's FLUX.3
+  fixtures, which were made from class defaults.
+- The noise floor keeps a large model's clean weights in a temporary file instead of RAM (over
+  2 GB: FLUX.3 [klein]'s transformer is 11 GB).
+- Kaggle template: `EXTRA_PIP` (e.g. `diffusers>=0.43`, which Kaggle's image does not have) and
+  `SAVE_CONFIGS`.
+
 ## 0.3.1.dev1
 
 - Fix: the noise floor ran out of GPU memory on FLUX.2 [klein] 4B with model offload (a T4):

@@ -102,9 +102,7 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
     rows = [{"noise": 0.0, "output": 0.0, "contrast output": 0.0,
              "guidance": 0.0 if any(_guided(a, k) for a, k in calls) else None,
              **_flat(compare_behaviour(base, base))}]  # fmt: skip
-    clean = {
-        k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()
-    }  # not twice on the GPU
+    clean = _Clean(model)  # not twice on the GPU; on disk when large
     gen = torch.Generator(device="cpu").manual_seed(seed)
     try:
         for sigma in levels:
@@ -112,7 +110,7 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
                 for k, p in model.state_dict().items():
                     if not p.is_floating_point() or p.numel() < 2:
                         continue
-                    c = clean[k].float()
+                    c = clean.get(k).float()
                     n = torch.randn(c.shape, generator=gen)
                     p.copy_((c + sigma * float(c.std()) * n).to(p.dtype))
             row = {"noise": sigma, **call_errors(model, refs, calls, device, p_dtype)}
@@ -124,9 +122,55 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
         t.release()
         with torch.no_grad():
             for k, p in model.state_dict().items():
-                p.copy_(clean[k])
+                p.copy_(clean.get(k))
+        clean.close()
     del t
     return {"denoiser": name, "calls": len(calls), "seconds": round(time.time() - t0), "rows": rows}
+
+
+class _Clean:
+    """The denoiser's clean weights while the floor perturbs them: on the CPU, or, for a model
+    over `on_disk` bytes, in a temporary safetensors file read back tensor by tensor (FLUX.3
+    [klein]: an 11 GB transformer and a 9 GB text encoder already fill most of a Kaggle
+    session's 30 GB of RAM under model offload)."""
+
+    def __init__(self, model, on_disk: int = 2 * 1024**3):
+        import os
+        import tempfile
+
+        sd = model.state_dict()
+        size = sum(v.numel() * v.element_size() for v in sd.values())
+        self.path = self.file = None
+        if size > on_disk:
+            from safetensors import safe_open
+            from safetensors.torch import save_file
+
+            fd, self.path = tempfile.mkstemp(suffix=".safetensors", dir=os.environ.get("TMPDIR"))
+            os.close(fd)
+            out, seen = {}, set()
+            for k, v in sd.items():  # views of the offloaded weights, not copies; tied ones cloned
+                v = v.detach().to("cpu").contiguous()
+                if v.data_ptr() in seen:
+                    v = v.clone()
+                seen.add(v.data_ptr())
+                out[k] = v
+            save_file(out, self.path)
+            del out
+            self.file = safe_open(self.path, "pt")
+            self.ram = None
+        else:
+            self.ram = {k: v.detach().to("cpu", copy=True) for k, v in sd.items()}
+
+    def get(self, k: str) -> torch.Tensor:
+        return self.ram[k] if self.ram is not None else self.file.get_tensor(k)
+
+    def close(self) -> None:
+        import os
+
+        self.file = None
+        if self.path:
+            os.unlink(self.path)
+            self.path = None
 
 
 def _flat(cmp: dict) -> dict:

@@ -753,6 +753,9 @@ Open:
    of 25 blocks); the experiment wants the text encoder whole and the budget on the
    transformer, and a T4 holds the original's 8 GB transformer beside a student only if the
    student is small or the original's outputs are recorded first.
+   FLUX.3 [klein] comes distilled (no guidance, 16 steps) and as an undistilled base with
+   classifier-free guidance: the noise floor of the pair (`doubler_kaggle_floor_flux3.ipynb`) is
+   the same test with one architecture.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?
