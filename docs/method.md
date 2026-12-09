@@ -597,6 +597,31 @@ training) sits between the 0.03 and 0.1 rows, where noise of the same size leave
 0.43 to 0.63; it has 0.10. Its errors are not like noise, or they are larger where it runs than
 where it is trained.
 
+**FLUX.2 [klein] 4B** (tenth Kaggle run, 2026-12-09; bfloat16 with model offload on a T4, 54
+minutes for the floor; 256 px, flow-matching Euler): the pipeline makes no unconditioned calls
+(the guidance column stays empty), so there is no guidance scale to multiply an error.
+
+| Noise | output | prompt contrast | agreement | spread |
+|---|---|---|---|---|
+| 0.003 | 0.0006 | 0.055 | 1.00 | 1.00x |
+| 0.01 | 0.0014 | 0.082 | 1.00 | 1.00x |
+| 0.03 | 0.0074 | 0.23 | 0.98 | 1.00x |
+| 0.1 | 0.066 | 0.75 | 0.91 | 0.98x |
+| 0.3 | 0.47 | 1.98 | 0.59 | 0.79x |
+
+At the same per-call output error the three pipelines keep, as prompt agreement:
+
+| Output error per call | SD 1.5 | SDXL | FLUX.2 [klein] |
+|---|---|---|---|
+| ~0.6 % | 0.63 | 0.69 | **0.98** |
+| ~6.6 % | 0.43 | 0.19 | **0.91** |
+| ~50 % | 0.03 | -0.07 | **0.59** |
+
+Without classifier-free guidance, where a prompt moves the picture survives errors ten times
+larger. This is the mechanism behind SD's L2 doubles losing it (they reached 4.5 % per call on
+the original's latents, where FLUX.2 [klein]'s own noise keeps 0.91), and the reason to expect
+more of an L2 double of a guidance-distilled transformer.
+
 **Where it runs** (`doubler.floor.drift`, 0.3.0.dev10): both pipelines run the same prompts
 and seeds, their denoiser calls pair up in order, and each pair is measured twice: on the
 original's latents (each model with its own text conditioning) and on the double's own
@@ -720,10 +745,14 @@ Status after 0.3.0 (2026-12-08). Answered:
 
 Open:
 
-1. **FLUX-type transformers.** Does a guidance-distilled pipeline, with no unconditioned half to
-   amplify, keep where a prompt moves the picture at larger per-call errors? First measurement:
-   the noise floor of FLUX.2 [klein] 4B (`doubler_kaggle_floor_flux.ipynb`). Then an L2 double
-   with its text encoder (Qwen3) whole.
+1. **FLUX-type transformers.** A pipeline without classifier-free guidance keeps where a
+   prompt moves the picture at ten times the per-call error (FLUX.2 [klein] 4B: agreement 0.91
+   at 6.6 %, section 5b; answered for the noise floor). Open: does an L2 double of its
+   transformer get there? Its Qwen3 text encoder is 8 GB of the 16, and the planner widens all
+   components together (at 2 GB: the text encoder half wide, the transformer a sixth wide with 8
+   of 25 blocks); the experiment wants the text encoder whole and the budget on the
+   transformer, and a T4 holds the original's 8 GB transformer beside a student only if the
+   student is small or the original's outputs are recorded first.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?

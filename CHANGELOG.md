@@ -6,6 +6,8 @@
   the transformer, replayed by itself, stayed on the GPU when the pipeline loaded its 8 GB
   Qwen3 text encoder beside it. `Target.release()` hands every component back to offload after
   direct calls (noise floor, head selection).
+- docs/method.md: the noise floor of FLUX.2 [klein] 4B (no classifier-free guidance): prompt
+  agreement 0.91 at 6.6 % per-call output error, where SD 1.5 keeps 0.43 and SDXL 0.19.
 
 ## 0.3.1.dev0
 
