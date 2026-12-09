@@ -8,6 +8,7 @@ mean/std per channel and reconstruction scale. Nothing else leaves the original.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -149,6 +150,32 @@ class Target:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
+    def close(self) -> None:
+        """Free this original's GPU memory now, not when Python gets round to it.
+
+        Offload hooks, a ComponentsManager and the pipeline hold the models in reference cycles,
+        so a dropped Target can keep, say, FLUX.3 [klein]'s 11 GB transformer on the GPU while
+        the next Target loads its own copy beside it (a noise floor after the statistics)."""
+        import gc
+
+        mgr = getattr(self, "manager", None)
+        if mgr is not None:
+            with contextlib.suppress(Exception):  # best effort: the models are dropped below anyway
+                mgr.disable_auto_cpu_offload()
+            self.manager = None
+        for m in list(getattr(self, "modules", {}).values()):
+            try:
+                if not any(p.device.type == "meta" for p in m.parameters()):
+                    m.to("cpu")
+            except Exception:  # noqa: BLE001 - sequential offload's hooks may refuse a move
+                pass
+        if getattr(self, "modules", None) is not None:
+            self.modules.clear()
+        self.pipe = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def driven(self) -> dict[str, torch.nn.Module]:
         """Components the driver runs (not VAEs, not safety checkers, not undriven denoisers)."""
         out = {}
@@ -216,7 +243,16 @@ def collect(source, spec: Spec | None = None, dtype: str | None = None, device: 
     (calibrate/behaviour.py): the measures an L2 double is judged by."""
     spec = spec or Spec()
     t0 = time.time()
+    own = target is None
     t = target or Target(source, dtype, device, offload, token, revision, variant)
+    try:
+        return _collect(t, spec, behaviour, t0, variant)
+    finally:
+        if own:
+            t.close()
+
+
+def _collect(t: Target, spec, behaviour: bool, t0: float, variant) -> dict:
     log.info("stats: %s loaded (%s, %s, %.0f s); %d prompts x %d steps at %d px", t.source,
              str(t.dtype).replace("torch.", ""), t.device, time.time() - t0, len(spec.prompts), spec.steps, spec.size)  # fmt: skip
     comps: dict[str, dict] = {}

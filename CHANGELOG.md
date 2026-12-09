@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1.dev5
+
+- Fix: the noise floor of FLUX.3 [klein] ran out of GPU memory after its statistics had run.
+  The statistics' copy of the original was dropped but not freed (offload hooks, the
+  ComponentsManager and the pipeline hold its models in reference cycles), so its 11 GB
+  transformer was still on the GPU when the floor loaded its own copy. `Target.close()` frees an
+  original's models at once; `collect`, the noise floor, drift, head selection and distillation
+  close every original they load.
+
 ## 0.3.1.dev4
 
 - Test fixtures: FLUX.3 [klein] and its base carry the published configs, tokenizer and chat

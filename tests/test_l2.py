@@ -527,3 +527,31 @@ def test_modular_components_from_another_repo_are_left_out(tmp_path):
         behaviour=True,
     )
     assert "transformer" in st["components"] and st.get("behaviour")
+
+
+def test_close_frees_an_original_before_the_next_loads(monkeypatch, tmp_path):
+    """Hooks and a ComponentsManager keep a dropped Target's models alive; close() frees them,
+    so that the statistics' copy of FLUX.3 [klein] is gone before the noise floor loads its own."""
+    import diffusers
+
+    import doubler.calibrate.stats as S
+
+    seen = []
+
+    class FakeManager:
+        def add(self, name, module, collection=None):
+            pass
+
+        def enable_auto_cpu_offload(self, device=None, memory_reserve_margin=None):
+            pass
+
+        def disable_auto_cpu_offload(self):
+            seen.append("disabled")
+
+    monkeypatch.setattr(S, "_is_cuda", lambda device: True)
+    monkeypatch.setattr(diffusers, "ComponentsManager", FakeManager)
+    src = teacher(fixture_path("flux3-klein"), tmp_path / "o", budget="120MB", min_layers=2)
+    t = S.Target(src, device="cpu", offload="model")
+    t.close()
+    assert seen == ["disabled"] and t.modules == {} and t.pipe is None and t.manager is None
+    t.close()  # twice is harmless

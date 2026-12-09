@@ -124,7 +124,7 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
             for k, p in model.state_dict().items():
                 p.copy_(clean.get(k))
         clean.close()
-    del t
+    t.close()
     return {"denoiser": name, "calls": len(calls), "seconds": round(time.time() - t0), "rows": rows}
 
 
@@ -300,6 +300,7 @@ def drift(double_dir, source, spec=None, n_prompts: int = 8, n_calls: int = 48, 
             "contrast output": sum(e_con) / len(e_con) if e_con else None,
             "guidance": sum(e_gui) / len(e_gui) if e_gui else None,
         }
-    del teacher, student
+    teacher.close()
+    student.close()
     return {"denoiser": name, "calls": len(pairs), "latent distance": lat, "seconds": round(time.time() - t0),
             **out}  # fmt: skip

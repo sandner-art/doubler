@@ -629,7 +629,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300
                           schedule, guidance))  # fmt: skip
         if curve:
             out[-1]["checkpoints"] = curve
-    del teacher
+    teacher.close()
     _save(student, plan, double_dir)
     log.info("L2: distilled in %.0f s", time.time() - t0)
     return out
@@ -824,7 +824,7 @@ def refine(double_dir, source, spec: Spec | None = None, steps: int = 600, lr: f
     s_taps.close()
     s_mod.eval()
     s_mod.requires_grad_(False)
-    del teacher
+    teacher.close()
     _save(student, plan, double_dir)
     log.info("L2 stage 2: %s refined: %d steps on %d calls, loss %.3g -> %.3g, contrast %s (%.0f s)", name, steps,
              len(pairs_), first or 0, last or 0, f"{c_first:.3g} -> {c_last:.3g}" if c_first is not None else "-",

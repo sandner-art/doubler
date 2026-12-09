@@ -175,7 +175,7 @@ def choose(double_dir, source, spec=None, fold: bool = False, device: str | None
         else:
             sel[key][w] = [k * u + j for k in keep for j in range(u)]
         sel.setdefault("kept_units", {})[w] = keep
-    del teacher
+    teacher.close()
     log.info("L2 selection (%s) of %s: units kept %s, in %.0f s", key, name,
              {w: v for w, v in sel["kept_units"].items()}, time.time() - t0)  # fmt: skip
     return {name: sel}
