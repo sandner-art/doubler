@@ -671,6 +671,50 @@ itself rather than set to zero. A modular pipeline's behaviour takes its settle 
 scheduler's steps and its CFG response from the guider's scale.
 `doubler_kaggle_floor_flux3_base.ipynb` reruns the base.
 
+**The base again, with its guidance error** (Kaggle, 2026-12-10, 0.3.1.dev7, 75 minutes; 12
+guider pairs among the 24 sampled calls). The clean original against itself: 0 on every
+per-call error, and the behaviour repeats the first run's to the last digit, so the floor is
+deterministic on this setup.
+
+| Noise | output | prompt contrast | guidance | agreement | spread | CFG |
+|---|---|---|---|---|---|---|
+| 0.003 | 0.00009 | 0.036 | 0.045 | 1.00 | 1.00x | 1.00x |
+| 0.01 | 0.00025 | 0.055 | 0.071 | 0.99 | 1.00x | 1.00x |
+| 0.03 | 0.0011 | 0.098 | 0.11 | 0.99 | 1.00x | 1.00x |
+| 0.1 | 0.010 | 0.28 | 0.33 | 0.91 | 1.03x | 1.02x |
+| 0.3 | 0.12 | 2.3 | 2.4 | 0.61 | 0.85x | 0.68x |
+
+Its CFG response is 0.94 (dropping guidance from 3.5 to 1 moves the final latents by 94 % of
+their spread), its settle curve 1.00, 0.97, 0.94, 0.89, 0.82, 0.71, 0.50, 0 over 8 steps. The
+prompt contrast, now on conditioned calls only, has a floor near 0.03 like the distilled
+model's (0.026): it no longer differs between the two.
+
+At the same guidance error (interpolated on a log scale):
+
+| Guidance error | SD 1.5 | SDXL | FLUX.3 [klein] base |
+|---|---|---|---|
+| 0.12 | 0.67 | 0.69 | 0.98 |
+| 0.3 | 0.58 | 0.45 | 0.91 |
+| 0.9 | 0.44 | 0.17 | 0.76 |
+| 2.2 | 0.18 | -0.07 | 0.62 |
+
+The guidance direction is as fragile in the base as in the UNets, or more: at noise 0.1 its
+error is 32 times the output error (SD 1.5: 14, SDXL: 18). But the same guidance error costs
+the base far less behaviour, and its lower scale does not account for it: SD 1.5's guidance
+error of 0.21 at 7.5, scaled to 3.5 (4.6 times the squared error, 0.97), leaves the base about
+0.75 of its agreement against SD's 0.63, and SD 1.5 loses 0.13 of its agreement (0.87) already
+at 0.002. The UNet pipelines carry any error further: how their sampler (PNDM, 8 steps, an
+epsilon prediction) and their UNet turn an error into a different picture, more than the
+guidance scale. They also ran at 256 px, a half and a quarter of the sizes they were trained
+at, where the transformers sit closer to theirs; a floor of SD 1.5 at 512 px would separate
+the two.
+
+This revises the account of SD's L2 failure in this section: guidance multiplies the error the
+sampler then carries, but a guided transformer keeps where its prompt moves the picture at
+errors that SD 1.5 and SDXL do not survive. The settle judging of L2 pipelines (latents within
+0.1 of their end at the last two steps) fits SD's samplers, not a flow-matching model at 8 steps
+that settles only at its last step (0.50 before it), and needs a per-family threshold.
+
 RAM stayed under 21 GB of 31.3 with each original loaded once for statistics and floor.
 
 **Where it runs** (`doubler.floor.drift`, 0.3.0.dev10): both pipelines run the same prompts
@@ -730,7 +774,8 @@ the original's seed spread, and a prompt and CFG response that grows with traini
 on the guidance direction, the small difference between the conditioned and unconditioned
 prediction that classifier-free guidance multiplies by its scale and the sampler compounds, and
 it needs per-call errors about ten times below what half the UNet's width reached in 15000
-steps. The report judges an L2 pipeline on what it keeps:
+steps (for SD 1.5 and SDXL at 256 px: a guided transformer, FLUX.3 [klein] base, keeps it at
+far larger guidance errors, section 5b). The report judges an L2 pipeline on what it keeps:
 
 | Check | L2 pipeline |
 |---|---|
@@ -763,7 +808,9 @@ teacher outputs cached and mixed precision, so that a T4 trains only the double.
 and distillation take a `transformer` denoiser). Two things differ, both open until measured: a
 guidance-distilled model (FLUX.1-dev's embedded guidance) runs one conditioned call per step,
 with no unconditioned half for a scale to amplify, so the mechanism that loses SD's prompts
-does not apply in that form; and their text encoders are large language models (FLUX.2
+does not apply in that form (measured since: FLUX.2 and FLUX.3 [klein], and FLUX.3 [klein]
+base with guidance, keep where a prompt moves the picture at errors SD does not survive,
+section 5b); and their text encoders are large language models (FLUX.2
 [klein]: Qwen3), which an L2 double cuts at its peril (a Qwen3 0.6B L2 double kept 26 % of its
 next tokens, section 5b). The noise floor of one such pipeline is the cheap first measurement.
 
@@ -807,9 +854,11 @@ Open:
    FLUX.3 [klein] comes distilled (no guidance, 16 steps) and as an undistilled base with
    classifier-free guidance: the noise floor of the pair (section 5b) says guidance costs
    behaviour within one architecture (agreement 0.67 against 0.83 at 6.6 % per call), but far
-   less than SD's UNets lose. Open: the base's guidance error (the floor measures it from
-   0.3.1.dev7, `doubler_kaggle_floor_flux3_base.ipynb`); drift and distillation's guidance loss
-   still find guidance only within one batch.
+   less than SD's UNets lose. The base's guidance error (0.3.1.dev7) is as large as SD's at the
+   same noise, but costs it far less: agreement 0.76 at a guidance error of 0.9, against 0.44
+   (SD 1.5) and 0.17 (SDXL). SD's fragility is in how its UNet and sampler carry an error, not
+   only in its guidance scale. Open: SD 1.5's floor at 512 px, its trained size; drift and
+   distillation's guidance loss still find guidance only within one batch.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?
