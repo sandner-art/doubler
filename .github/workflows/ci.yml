@@ -27,7 +27,8 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev]"
       - run: ruff check src tests
-      - run: python tests/fixtures/build_fixtures.py && git diff --exit-code -- tests/fixtures
+      # --stat: a summary on a mismatch, not the diff (tokenizer files run to 900k lines)
+      - run: python tests/fixtures/build_fixtures.py && git diff --exit-code --stat -- tests/fixtures
       - run: pytest -q
 
   hub:

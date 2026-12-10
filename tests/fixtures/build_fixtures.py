@@ -14,6 +14,10 @@ Each fixture is a folder laid out like its Hub repo, holding:
   batch-norm running statistics (synthetic values) so statistic copying is tested end to end.
 
 Values marked "approximate" in SOURCES were not verified against the Hub when written.
+
+Fixtures in PUBLISHED hold the original's files as published (configs, tokenizer, chat template,
+copied from a download); this script writes only their weight stubs and model card and leaves
+the rest as committed.
 """
 
 from __future__ import annotations
@@ -101,10 +105,11 @@ SOURCES = {
     "sd35m": ("stabilityai/stable-diffusion-3.5-medium", "configs transcribed; dtypes approximate"),
     "flux1-dev": ("black-forest-labs/FLUX.1-dev", "configs transcribed"),
     "flux2-klein": ("black-forest-labs/FLUX.2-klein-4B", "approximate: transformer sizes from the 4B card"),
-    "flux3-klein": ("black-forest-labs/flux-3-image-klein", "approximate: diffusers 0.43 class defaults, "
-                    "Qwen3-VL-4B text encoder, layout as in GRADIENT's tests"),
-    "flux3-klein-base": ("black-forest-labs/flux-3-image-klein-base", "approximate: as flux3-klein, "
-                         "undistilled (Flux3AutoBlocks, flow_map false)"),
+    "flux3-klein": ("black-forest-labs/flux-3-image-klein", "configs, tokenizer and chat template as published "
+                    "(revision 3b767ff9, fetched on Kaggle 2026-12-09); the weight files are doubler's headers-only stubs"),
+    "flux3-klein-base": ("black-forest-labs/flux-3-image-klein-base", "configs, tokenizer and chat template as "
+                         "published (revision 617a4602, fetched on Kaggle 2026-12-09); the weight files are "
+                         "doubler's headers-only stubs"),
     "qwen-image": ("Qwen/Qwen-Image", "configs transcribed; scheduler approximate"),
     "qwen3-0.6b": ("Qwen/Qwen3-0.6B", "config transcribed"),
     "clip-vit-l": ("openai/clip-vit-large-patch14", "config transcribed (main fields and the legacy *_config_dict twins)"),
@@ -403,7 +408,22 @@ def flux2_klein(root: Path) -> None:
     card(root, "apache-2.0")
 
 
+# Fixtures whose configs and tokenizer are the published files (see the module docstring)
+PUBLISHED = {"flux3-klein", "flux3-klein-base"}
+
+
+def flux3_klein_stubs(root: Path) -> None:
+    """What doubler writes into the published FLUX.3 [klein] fixtures: weights and card."""
+    stub(
+        root / "transformer/diffusion_pytorch_model.safetensors", {"params": ("BF16", [4500000000])}
+    )
+    stub(root / "text_encoder/model.safetensors", {"params": ("BF16", [4437815808])})
+    card(root, "other", "flux-non-commercial-license")
+
+
 def flux3_klein(root: Path, distilled: bool = True) -> None:
+    """FLUX.3 [klein] from diffusers 0.43's class defaults, as before the published configs
+    (not in BUILDERS' use for the fixtures: kept to rebuild one where the download is gone)."""
     repo = "black-forest-labs/flux-3-image-klein" + ("" if distilled else "-base")
     blocks = "Flux3DistilledAutoBlocks" if distilled else "Flux3AutoBlocks"
     pipe = "Flux3DistilledModularPipeline" if distilled else "Flux3ModularPipeline"
@@ -454,11 +474,7 @@ def flux3_klein(root: Path, distilled: bool = True) -> None:
         "image_processor_type": "Qwen2VLImageProcessorFast", "merge_size": 2, "patch_size": 16,
         "temporal_patch_size": 2, "image_mean": [0.5, 0.5, 0.5], "image_std": [0.5, 0.5, 0.5],
         "processor_class": "Qwen3VLProcessor"})  # fmt: skip
-    stub(
-        root / "transformer/diffusion_pytorch_model.safetensors", {"params": ("BF16", [4500000000])}
-    )
-    stub(root / "text_encoder/model.safetensors", {"params": ("BF16", [4437815808])})
-    card(root, "other", "flux-non-commercial-license")
+    flux3_klein_stubs(root)
 
 
 def qwen_image(root: Path) -> None:
@@ -579,7 +595,7 @@ def dinov2(root: Path) -> None:
 
 BUILDERS = {
     "sd15": sd15, "sdxl": sdxl, "sd35m": sd35m, "flux1-dev": flux1_dev, "flux2-klein": flux2_klein,
-    "flux3-klein": flux3_klein, "flux3-klein-base": lambda r: flux3_klein(r, distilled=False),
+    "flux3-klein": flux3_klein_stubs, "flux3-klein-base": flux3_klein_stubs,  # PUBLISHED
     "qwen-image": qwen_image, "qwen3-0.6b": qwen3_06b,
     "clip-vit-l": clip_vit_l, "siglip-so400m": siglip, "dinov2-base": dinov2,
 }  # fmt: skip
@@ -588,7 +604,12 @@ BUILDERS = {
 def main() -> None:
     for name, fn in BUILDERS.items():
         root = HERE / name
-        shutil.rmtree(root, ignore_errors=True)
+        if name not in PUBLISHED:
+            shutil.rmtree(root, ignore_errors=True)
+        elif not (root / "text_encoder/config.json").is_file():
+            raise SystemExit(
+                f"{name}: the published files are missing (git checkout -- tests/fixtures/{name})"
+            )
         fn(root)
     w(HERE / "SOURCES.json", {n: {"repo": r, "notes": t} for n, (r, t) in SOURCES.items()})
     print("fixtures:", ", ".join(BUILDERS))

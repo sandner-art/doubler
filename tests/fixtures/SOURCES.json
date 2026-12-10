@@ -1,50 +1,50 @@
 {
- "sd15": {
-  "repo": "stable-diffusion-v1-5/stable-diffusion-v1-5",
-  "notes": "configs transcribed"
- },
- "sdxl": {
-  "repo": "stabilityai/stable-diffusion-xl-base-1.0",
-  "notes": "configs transcribed"
- },
- "sd35m": {
-  "repo": "stabilityai/stable-diffusion-3.5-medium",
-  "notes": "configs transcribed; dtypes approximate"
- },
- "flux1-dev": {
-  "repo": "black-forest-labs/FLUX.1-dev",
-  "notes": "configs transcribed"
- },
- "flux2-klein": {
-  "repo": "black-forest-labs/FLUX.2-klein-4B",
-  "notes": "approximate: transformer sizes from the 4B card"
- },
- "flux3-klein": {
-  "repo": "black-forest-labs/flux-3-image-klein",
-  "notes": "configs, tokenizer and chat template as published (revision 3b767ff9, fetched on Kaggle 2026-12-09); the weight files are doubler's headers-only stubs"
- },
- "flux3-klein-base": {
-  "repo": "black-forest-labs/flux-3-image-klein-base",
-  "notes": "configs, tokenizer and chat template as published (revision 617a4602, fetched on Kaggle 2026-12-09); the weight files are doubler's headers-only stubs"
- },
- "qwen-image": {
-  "repo": "Qwen/Qwen-Image",
-  "notes": "configs transcribed; scheduler approximate"
- },
- "qwen3-0.6b": {
-  "repo": "Qwen/Qwen3-0.6B",
-  "notes": "config transcribed"
- },
- "clip-vit-l": {
-  "repo": "openai/clip-vit-large-patch14",
-  "notes": "config transcribed (main fields and the legacy *_config_dict twins)"
- },
- "siglip-so400m": {
-  "repo": "google/siglip-so400m-patch14-384",
-  "notes": "config transcribed (main fields)"
- },
- "dinov2-base": {
-  "repo": "facebook/dinov2-base",
-  "notes": "config transcribed"
- }
+  "sd15": {
+    "repo": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+    "notes": "configs transcribed"
+  },
+  "sdxl": {
+    "repo": "stabilityai/stable-diffusion-xl-base-1.0",
+    "notes": "configs transcribed"
+  },
+  "sd35m": {
+    "repo": "stabilityai/stable-diffusion-3.5-medium",
+    "notes": "configs transcribed; dtypes approximate"
+  },
+  "flux1-dev": {
+    "repo": "black-forest-labs/FLUX.1-dev",
+    "notes": "configs transcribed"
+  },
+  "flux2-klein": {
+    "repo": "black-forest-labs/FLUX.2-klein-4B",
+    "notes": "approximate: transformer sizes from the 4B card"
+  },
+  "flux3-klein": {
+    "repo": "black-forest-labs/flux-3-image-klein",
+    "notes": "configs, tokenizer and chat template as published (revision 3b767ff9, fetched on Kaggle 2026-12-09); the weight files are doubler's headers-only stubs"
+  },
+  "flux3-klein-base": {
+    "repo": "black-forest-labs/flux-3-image-klein-base",
+    "notes": "configs, tokenizer and chat template as published (revision 617a4602, fetched on Kaggle 2026-12-09); the weight files are doubler's headers-only stubs"
+  },
+  "qwen-image": {
+    "repo": "Qwen/Qwen-Image",
+    "notes": "configs transcribed; scheduler approximate"
+  },
+  "qwen3-0.6b": {
+    "repo": "Qwen/Qwen3-0.6B",
+    "notes": "config transcribed"
+  },
+  "clip-vit-l": {
+    "repo": "openai/clip-vit-large-patch14",
+    "notes": "config transcribed (main fields and the legacy *_config_dict twins)"
+  },
+  "siglip-so400m": {
+    "repo": "google/siglip-so400m-patch14-384",
+    "notes": "config transcribed (main fields)"
+  },
+  "dinov2-base": {
+    "repo": "facebook/dinov2-base",
+    "notes": "config transcribed"
+  }
 }
