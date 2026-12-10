@@ -672,3 +672,30 @@ def test_branch_measures_of_a_guided_pair():
     assert rho == pytest.approx(1.0) and amp == pytest.approx(1.0, abs=1e-6)
     rho, amp, poll = _branch(bu + d, bc - d, bu, bc, 7.5)  # opposite errors
     assert rho == pytest.approx(-1.0) and amp == pytest.approx(14.0, rel=1e-6) and poll > 0
+
+
+def test_packed_latents_pool_on_the_pictures_shape():
+    """Packed tokens (FLUX) run row by row over the picture: a landscape or portrait picture's
+    tokens go back on its own grid before pooling, not on a square one."""
+    from doubler.calibrate.behaviour import _pool
+
+    for rows, cols in ((4, 6), (6, 4), (8, 8)):
+        grid = torch.randn(3, rows * 8, cols * 8)
+        packed = grid.reshape(3, -1).T  # (seq, C), row by row
+        assert torch.allclose(_pool(packed, rows / cols), _pool(grid[None]), atol=1e-6)
+
+
+def test_noise_floor_of_a_landscape_and_a_portrait_picture(tmp_path):
+    """`Spec.height` and `width` reach the floor's recorded calls and its behaviour runs."""
+    from doubler.calibrate import Spec
+    from doubler.floor import noise_floor
+
+    src = teacher(fixture_path("flux2-klein"), tmp_path / "o", budget="120MB", min_layers=2)
+    for h, w in ((64, 96), (96, 64)):
+        spec = Spec(prompts=("a red fox", "a lighthouse"), size=64, height=h, width=w, steps=2,
+                    images=2, behaviour_steps=2)  # fmt: skip
+        assert spec.hw == (h, w)
+        r = noise_floor(src, spec, levels=(0.1,), n_calls=4)
+        clean, noisy = r["rows"]
+        assert clean["agreement"] == pytest.approx(1.0) and noisy["output"] > 0
+        assert r["behaviour"]["pool"][1:] == [8, 8]

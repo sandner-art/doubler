@@ -155,7 +155,7 @@ def choose(double_dir, source, spec=None, fold: bool = False, device: str | None
     torch.manual_seed(seed)
     rec = Recorder(model, limit=4 * n_prompts * spec.behaviour_steps)
     try:
-        teacher.drive(Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps,
+        teacher.drive(Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, height=spec.height, width=spec.width, steps=spec.behaviour_steps,
                            seed=seed, images=spec.images))  # fmt: skip
     finally:
         rec.close()

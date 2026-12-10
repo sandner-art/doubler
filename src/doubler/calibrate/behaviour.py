@@ -89,16 +89,18 @@ def _latents(out) -> torch.Tensor:
     return z.detach().float().cpu()
 
 
-def _pool(z: torch.Tensor) -> torch.Tensor:
-    """Final latents as (channels, 8, 8): video frames averaged, packed tokens put on a grid."""
+def _pool(z: torch.Tensor, aspect: float = 1.0) -> torch.Tensor:
+    """Final latents as (channels, 8, 8): video frames averaged, packed tokens put on a grid of
+    the picture's `aspect` (height over width; packed tokens run row by row)."""
     z = z[0] if z.ndim in (4, 5) or (z.ndim == 3 and z.shape[0] == 1) else z
     if z.ndim == 4:  # (C, F, H, W)
         z = z.mean(1)
-    if z.ndim == 2:  # packed (seq, C) on a square grid
-        n = int(round(math.sqrt(z.shape[0])))
-        if n * n != z.shape[0]:
+    if z.ndim == 2:  # packed (seq, C)
+        rows = int(round(math.sqrt(z.shape[0] * aspect)))
+        cols = z.shape[0] // rows if rows else 0
+        if rows * cols != z.shape[0]:
             return z.mean(0)[:, None, None].expand(-1, POOL, POOL)
-        z = z.T.reshape(z.shape[1], n, n)
+        z = z.T.reshape(z.shape[1], rows, cols)
     return F.adaptive_avg_pool2d(z[None], POOL)[0]
 
 
@@ -132,10 +134,11 @@ def _diffusion(pipe, spec: Spec) -> dict:
             kw["guidance_scale"] = guidance
         with _steps_into(scheduler if traj is not None and "callback_on_step_end" not in sig else None, traj), \
                 _scale(guider, guidance):  # fmt: skip
-            out = pipe(prompt=prompt, num_inference_steps=steps, height=spec.size, width=spec.size,
+            out = pipe(prompt=prompt, num_inference_steps=steps, height=spec.hw[0], width=spec.hw[1],
                        generator=torch.Generator().manual_seed(seed), **kw)  # fmt: skip
         return _latents(out)
 
+    aspect = spec.hw[0] / spec.hw[1]
     finals, curves = [], []
     for p in spec.prompts:
         traj: list = []
@@ -152,14 +155,14 @@ def _diffusion(pipe, spec: Spec) -> dict:
         "steps": steps,
         "variety": _r(variety),
         "prompt": _r(spread / variety) if variety > 0 else None,
-        "final": [_rl(_pool(z)) for z in finals],
-        "pool": list(_pool(finals[0]).shape),
+        "final": [_rl(_pool(z, aspect)) for z in finals],
+        "pool": list(_pool(finals[0], aspect).shape),
     }
     # more seeds for the agreement (`Spec.extra["agreement_seeds"]`, default 1): one seed's
     # prompt effects are a near-binary measure where a sampler's path oscillates (SD 1.5)
     n_seeds = int(spec.extra.get("agreement_seeds", 1) or 1)
     if n_seeds > 1:
-        out["final_seeds"] = [[_rl(_pool(run(p, spec.seed + 10 * k))) for p in spec.prompts]
+        out["final_seeds"] = [[_rl(_pool(run(p, spec.seed + 10 * k), aspect)) for p in spec.prompts]
                               for k in range(1, n_seeds)]  # fmt: skip
     if curves:
         out["settle"] = [_r(sum(c[i] for c in curves) / len(curves)) for i in range(len(curves[0]))]

@@ -33,6 +33,13 @@ class Spec:
     images: int = 4
     behaviour_steps: int = 8  # the behaviour run (settling needs more than the 4 above)
     extra: dict = field(default_factory=dict)
+    height: int | None = None  # pipelines' picture size, when not `size` square
+    width: int | None = None
+
+    @property
+    def hw(self) -> tuple[int, int]:
+        """(height, width) of a pipeline's pictures: `height` and `width`, else `size`."""
+        return (self.height or self.size, self.width or self.size)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -96,7 +103,7 @@ def run_pipeline(pipe, spec: Spec) -> None:
 
     out = {"output": "latents"} if is_modular(pipe) else {"output_type": "latent"}
     for i, prompt in enumerate(spec.prompts):
-        pipe(prompt=prompt, num_inference_steps=spec.steps, height=spec.size, width=spec.size,
+        pipe(prompt=prompt, num_inference_steps=spec.steps, height=spec.hw[0], width=spec.hw[1],
              generator=torch.Generator().manual_seed(spec.seed + i), **out)  # fmt: skip
 
 

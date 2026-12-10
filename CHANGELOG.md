@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1.dev9
+
+- Pictures that are not square: `Spec.height` and `Spec.width` (default: `size`), used by the
+  statistics' drive, the behaviour runs and every spec the floor, drift, importance and
+  distillation derive. Packed latents (FLUX) are pooled on the picture's own grid; before, a
+  non-square picture's tokens fell back to their channel means.
+- The floor matrix adds SD 1.5 at 512x768 and 768x512 (landscape and portrait) with three noise
+  sizes and Q4_0; conditions are compared only between pictures of one shape.
+
 ## 0.3.1.dev8
 
 - The noise floor's levels take weight formats beside noise sizes: fp16, bf16 and GGUF's Q8_0,

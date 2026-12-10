@@ -773,6 +773,7 @@ FLOOR_MATRIX = """
 The noise floors so far measured each model once, at 256 px, in its own sampler and precision. They found that SD 1.5 and SDXL lose prompt agreement at per-call errors FLUX-type transformers survive, guided or not, but ran SD at 256 px, below its trained size. This notebook runs **one model under several conditions** and puts each on the same measures:
 
 - **size**: SD 1.5 at 256 and at 512 px (its trained size);
+- **shape**: SD 1.5 at 512×768 and 768×512 (landscape and portrait, off its square training shape at about the pixels of 640 px square);
 - **sampler**: SD 1.5's PNDM against Euler, at 512 px;
 - **precision**: SD 1.5 computed in float32 and in float16 (the two clean runs are compared with each other);
 - **weight formats** next to Gaussian noise: fp16 and bf16 weights, and GGUF's Q8_0 and Q4_0 (quantized as llama.cpp does), each with its relative weight change, so that a format lands on the noise curve of the same model;
@@ -780,7 +781,7 @@ The noise floors so far measured each model once, at 256 px, in its own sampler 
 
 Every row has the per-call errors (output, prompt contrast, guidance) and, for guided calls, the three branch measures of Imran (NeurIPS 2026 AXIOM workshop): how aligned the two passes' errors are, how much the guidance scale amplifies the guided error, and the pollution; then the behaviour against the clean run, with prompt agreement over `SEEDS` seeds.
 
-Kaggle: Settings → Accelerator → GPU T4 x2, Internet → On. To run unattended: Save Version → Save & Run All. About 3 hours (SD 1.5 entries 10 to 25 minutes each; FLUX.2 [klein] about 1.5 hours). Entries run in the order of `MATRIX`; edit it to drop or add one.
+Kaggle: Settings → Accelerator → GPU T4 x2, Internet → On. To run unattended: Save Version → Save & Run All. About 3.5 hours (SD 1.5 entries 10 to 25 minutes each; FLUX.2 [klein] about 1.5 hours). Entries run in the order of `MATRIX`; edit it to drop or add one.
 
 Output, in `/kaggle/working`: `doubler-floor-matrix.zip` with each entry's floor (`stats/*.floor.json`) and `summary.md`. Send the zip back.
 """
@@ -820,6 +821,9 @@ MATRIX = [
     {"model": "sd15", "size": 512, "dtype": "float32", "levels": NOISE + FORMATS},
     {"model": "sd15", "size": 512, "dtype": "float32", "scheduler": "EulerDiscreteScheduler", "levels": NOISE},
     {"model": "sd15", "size": 512, "dtype": "float16", "levels": [0.03]},   # its clean run against float32's
+    # off SD 1.5's square training shape, at about 640 px square's pixels: landscape and portrait
+    {"model": "sd15", "height": 512, "width": 768, "dtype": "float32", "levels": NOISE + ["q4_0"]},
+    {"model": "sd15", "height": 768, "width": 512, "dtype": "float32", "levels": NOISE + ["q4_0"]},
     {"model": "flux2-klein-4b", "size": 256, "dtype": "bfloat16", "levels": [0.03, "q8_0", "q4_0"]},
     # {"model": "sdxl-base", "size": 1024, "dtype": "float16", "levels": [0.03, "q8_0", "q4_0"]},   # about 2 hours
 ]
@@ -829,8 +833,13 @@ LOG = {}
 """
         + _floor_line
         + """
+def shape(e):
+    return (e.get("height") or e["size"], e.get("width") or e["size"])
+
 def tag(e):
-    return f"{e['model']}-{e['size']}px-{e['dtype']}" + (f"-{e['scheduler']}" if e.get("scheduler") else "")
+    h, w = shape(e)
+    px = f"{h}px" if h == w else f"{h}x{w}px"
+    return f"{e['model']}-{px}-{e['dtype']}" + (f"-{e['scheduler']}" if e.get("scheduler") else "")
 
 BASES = {}
 for m in PLAN:
@@ -853,7 +862,8 @@ for m in PLAN:
                 tgt = Target(folder, e["dtype"], DEVICE, e.get("offload", m["offload"]), variant=m["variant"])
                 if e.get("scheduler"):
                     tgt.pipe.scheduler = getattr(diffusers, e["scheduler"]).from_config(tgt.pipe.scheduler.config)
-                spec = Spec(size=e["size"], steps=STEPS, extra={"agreement_seeds": SEEDS})
+                h, w = shape(e)
+                spec = Spec(size=min(h, w), height=h, width=w, steps=STEPS, extra={"agreement_seeds": SEEDS})
                 fl = noise_floor(folder, spec, levels=e["levels"], device=DEVICE, target=tgt)
                 (WORK / "stats").mkdir(parents=True, exist_ok=True)
                 (WORK / "stats" / f"{name}.floor.json").write_text(json.dumps(fl, indent=1, default=str))
@@ -874,13 +884,17 @@ for m in PLAN:
         if folder is not None and not KEEP_DOWNLOADS and str(folder).startswith(str(TEMP)):
             shutil.rmtree(folder, ignore_errors=True)
 
-# runs that differ in one condition only: their clean behaviours against each other
+# runs that differ in one condition only: their clean behaviours against each other (pictures of
+# one shape: prompt effects pooled from pictures of different shapes do not line up)
 PAIRS = []
 for a in MATRIX:
     for b in MATRIX:
         ka, kb = tag(a), tag(b)
-        same = [k for k in ("model", "size", "dtype", "scheduler") if a.get(k) == b.get(k)]
-        if ka < kb and len(same) == 3 and a["model"] == b["model"] and ka in BASES and kb in BASES:
+        cond = lambda e: (e["model"], shape(e), e["dtype"], e.get("scheduler"))
+        same = sum(x == y for x, y in zip(cond(a), cond(b)))
+        sa, sb = shape(a), shape(b)
+        if (ka < kb and same == 3 and a["model"] == b["model"] and sa[0] * sb[1] == sa[1] * sb[0]
+                and ka in BASES and kb in BASES):
             c = compare_behaviour(BASES[ka], BASES[kb]).get("", {})
             PAIRS.append((ka, kb, c.get("agreement"), (c.get("agreement seeds") or {}).get("mean")))
 """

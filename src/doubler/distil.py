@@ -642,7 +642,7 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300
                 for n, m in teacher.driven().items()
             }
             try:
-                teacher.drive(Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps,
+                teacher.drive(Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, height=spec.height, width=spec.width, steps=spec.behaviour_steps,
                                    seed=seed, images=spec.images))  # fmt: skip
             finally:
                 for r in recs.values():
@@ -794,7 +794,7 @@ def refine(double_dir, source, spec: Spec | None = None, steps: int = 600, lr: f
         c["component"]: c.get("layers") or {}
         for c in (json.loads(inh.read_text()) if inh.is_file() else [])
     }
-    run_spec = Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps, seed=seed,
+    run_spec = Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, height=spec.height, width=spec.width, steps=spec.behaviour_steps, seed=seed,
                     images=spec.images)  # fmt: skip
     limit = 4 * _count(n_prompts) * spec.behaviour_steps
     calls = {}

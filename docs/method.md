@@ -724,8 +724,10 @@ where LPIPS rises), not prompt agreement, flow transformers or a guidance-distil
 0.3.1.dev8 the floor reports its three measures (`error alignment`, `amplification`, `pollution`)
 for every guided pair, and takes weight formats as levels (fp16, bf16 and GGUF's Q8_0, Q5_0 and
 Q4_0, rounded as llama.cpp does), so that quantized weights and Gaussian noise land on one scale;
-`doubler_kaggle_floor_matrix.ipynb` runs SD 1.5 at 256 and 512 px, with PNDM and Euler, in
-float32 and float16, with those formats, and FLUX.2 [klein] with the formats.
+`doubler_kaggle_floor_matrix.ipynb` runs SD 1.5 at 256 and 512 px, at 512x768 and 768x512
+(landscape and portrait, off its square training shape at about the pixels of 640 px square),
+with PNDM and Euler, in float32 and float16, with those formats, and FLUX.2 [klein] with the
+formats.
 
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at

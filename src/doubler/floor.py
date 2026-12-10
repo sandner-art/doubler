@@ -203,7 +203,7 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
     torch.manual_seed(seed)
     rec = Recorder(model, limit=4 * 8 * spec.behaviour_steps)
     try:
-        t.drive(Spec(prompts=tuple(prompts(8)), size=spec.size, steps=spec.behaviour_steps, seed=seed,
+        t.drive(Spec(prompts=tuple(prompts(8)), size=spec.size, height=spec.height, width=spec.width, steps=spec.behaviour_steps, seed=seed,
                      images=spec.images))  # fmt: skip
     finally:
         rec.close()
@@ -400,7 +400,7 @@ def drift(double_dir, source, spec=None, n_prompts: int = 8, n_calls: int = 48, 
     name = _denoiser(student) if student.pipe is not None else None
     if name is None or teacher.pipe is None or name not in teacher.modules:
         raise ValueError("drift: two diffusion pipelines with the same denoiser are needed")
-    run = Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, steps=spec.behaviour_steps, seed=seed,
+    run = Spec(prompts=tuple(prompts(n_prompts)), size=spec.size, height=spec.height, width=spec.width, steps=spec.behaviour_steps, seed=seed,
                images=spec.images)  # fmt: skip
     calls = {}
     for who, tgt in (("original", teacher), ("double", student)):
