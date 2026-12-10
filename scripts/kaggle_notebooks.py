@@ -230,9 +230,20 @@ def brief(beh):
 
 def floor_line(row):
     f = lambda v, x="": "?" if v is None else f"{v:.3g}{x}"
-    return (f"noise {row['noise']:g}: per call output {f(row['output'])}, contrast {f(row['contrast output'])}, "
-            f"guidance {f(row['guidance'])} -> agreement {f(row.get('agreement'))}, prompt {f(row.get('prompt'), 'x')}, "
-            f"cfg {f(row.get('cfg'), 'x')}, variety {f(row.get('variety'), 'x')}")
+    lv = row["noise"]
+    head = f"noise {lv:g}" if isinstance(lv, (int, float)) else f"format {lv}"
+    if row.get("weights") is not None:
+        head += f" (weights {f(row['weights'])})"
+    branch = ""
+    if row.get("error alignment") is not None:  # Imran 2026: shared vs disagreeing branch error
+        branch = (f", branch errors aligned {f(row['error alignment'])}, amplified {f(row.get('amplification'), 'x')}, "
+                  f"pollution {f(row.get('pollution'))}")
+    seeds = ""
+    if row.get("agreement mean") is not None:
+        seeds = f" (seeds: mean {f(row['agreement mean'])}, {f(row['agreement min'])} to {f(row['agreement max'])})"
+    return (f"{head}: per call output {f(row['output'])}, contrast {f(row['contrast output'])}, "
+            f"guidance {f(row['guidance'])}{branch} -> agreement {f(row.get('agreement'))}{seeds}, "
+            f"prompt {f(row.get('prompt'), 'x')}, cfg {f(row.get('cfg'), 'x')}, variety {f(row.get('variety'), 'x')}")
 
 def l2_tag(init):
     return "L2" if init == "first" else f"L2-{init}"
@@ -755,3 +766,156 @@ write(
     ),
     "notebooks/doubler_kaggle_floor_flux3_base.ipynb",
 )
+
+# ---------------------------------------------------------------- the floor matrix
+FLOOR_MATRIX = """
+# doubler on Kaggle: the floor matrix (size, sampler, precision and weight formats)
+The noise floors so far measured each model once, at 256 px, in its own sampler and precision. They found that SD 1.5 and SDXL lose prompt agreement at per-call errors FLUX-type transformers survive, guided or not, but ran SD at 256 px, below its trained size. This notebook runs **one model under several conditions** and puts each on the same measures:
+
+- **size**: SD 1.5 at 256 and at 512 px (its trained size);
+- **sampler**: SD 1.5's PNDM against Euler, at 512 px;
+- **precision**: SD 1.5 computed in float32 and in float16 (the two clean runs are compared with each other);
+- **weight formats** next to Gaussian noise: fp16 and bf16 weights, and GGUF's Q8_0 and Q4_0 (quantized as llama.cpp does), each with its relative weight change, so that a format lands on the noise curve of the same model;
+- FLUX.2 [klein] 4B with the same formats, for the transformer side.
+
+Every row has the per-call errors (output, prompt contrast, guidance) and, for guided calls, the three branch measures of Imran (NeurIPS 2026 AXIOM workshop): how aligned the two passes' errors are, how much the guidance scale amplifies the guided error, and the pollution; then the behaviour against the clean run, with prompt agreement over `SEEDS` seeds.
+
+Kaggle: Settings → Accelerator → GPU T4 x2, Internet → On. To run unattended: Save Version → Save & Run All. About 3 hours (SD 1.5 entries 10 to 25 minutes each; FLUX.2 [klein] about 1.5 hours). Entries run in the order of `MATRIX`; edit it to drop or add one.
+
+Output, in `/kaggle/working`: `doubler-floor-matrix.zip` with each entry's floor (`stats/*.floor.json`) and `summary.md`. Send the zip back.
+"""
+_i5 = next(i for i, c in enumerate(cells) if "".join(c["source"]).startswith("## 5"))
+_src5 = "".join(cells[_i5 + 1]["source"])
+_floor_line = _src5[_src5.index("def floor_line") : _src5.index("def l2_tag")]
+matrix_cells = variant(
+    cells[:_i5],
+    FLOOR_MATRIX,
+    [
+        ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n    "flux2-klein-4b",\n]'),
+        ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+        ("MAKE_L2 = True ", "MAKE_L2 = False"),
+        ('RESULTS = "doubler-results"', 'RESULTS = "doubler-floor-matrix"'),
+    ],
+) + [
+    md(
+        "## 5 · The matrix\nEach entry: a model, a size, a precision, a sampler, and the floor's levels (noise sizes and weight formats). One download per model; one load per entry."
+    ),
+    code(
+        """
+import logging
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", force=True)
+for noisy in ("httpx", "httpcore", "urllib3", "filelock"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
+from doubler.calibrate import Spec
+from doubler.calibrate.behaviour import compare_behaviour
+from doubler.calibrate.stats import Target
+from doubler.floor import noise_floor
+
+SEEDS = 3                      # prompt agreement over this many seeds (the first is the earlier floors' seed)
+NOISE = [0.01, 0.03, 0.1]      # Gaussian noise, relative to each tensor's spread
+FORMATS = ["fp16", "bf16", "q8_0", "q4_0"]
+MATRIX = [
+    {"model": "sd15", "size": 256, "dtype": "float32", "levels": NOISE + FORMATS},
+    {"model": "sd15", "size": 512, "dtype": "float32", "levels": NOISE + FORMATS},
+    {"model": "sd15", "size": 512, "dtype": "float32", "scheduler": "EulerDiscreteScheduler", "levels": NOISE},
+    {"model": "sd15", "size": 512, "dtype": "float16", "levels": [0.03]},   # its clean run against float32's
+    {"model": "flux2-klein-4b", "size": 256, "dtype": "bfloat16", "levels": [0.03, "q8_0", "q4_0"]},
+    # {"model": "sdxl-base", "size": 1024, "dtype": "float16", "levels": [0.03, "q8_0", "q4_0"]},   # about 2 hours
+]
+DEVICE = "cuda" if CUDA else "cpu"
+LOG = {}
+
+"""
+        + _floor_line
+        + """
+def tag(e):
+    return f"{e['model']}-{e['size']}px-{e['dtype']}" + (f"-{e['scheduler']}" if e.get("scheduler") else "")
+
+BASES = {}
+for m in PLAN:
+    entries = [e for e in MATRIX if e["model"] == m["id"]]
+    if not entries:
+        continue
+    folder = None
+    try:
+        print(f"\\n=== {m['id']}: downloading", flush=True)
+        if m["entry"] is not None:
+            folder = catalog.fetch(m["entry"], TEMP / "models", TOKEN)
+        else:                                        # a local folder with weights (a dry run)
+            folder = Path(m["repo"])
+        for e in entries:
+            t0, name = time.time(), tag(e)
+            rec = LOG.setdefault(name, {"repo": m["repo"], "entry": e})
+            tgt = None
+            try:
+                print(f"=== {name}: {e['levels']}", flush=True)
+                tgt = Target(folder, e["dtype"], DEVICE, e.get("offload", m["offload"]), variant=m["variant"])
+                if e.get("scheduler"):
+                    tgt.pipe.scheduler = getattr(diffusers, e["scheduler"]).from_config(tgt.pipe.scheduler.config)
+                spec = Spec(size=e["size"], steps=STEPS, extra={"agreement_seeds": SEEDS})
+                fl = noise_floor(folder, spec, levels=e["levels"], device=DEVICE, target=tgt)
+                (WORK / "stats").mkdir(parents=True, exist_ok=True)
+                (WORK / "stats" / f"{name}.floor.json").write_text(json.dumps(fl, indent=1, default=str))
+                rec["floor"], rec["seconds"] = fl["rows"], round(time.time() - t0)
+                BASES[name] = fl["behaviour"]
+                for r in fl["rows"]:
+                    print("    " + floor_line(r), flush=True)
+            except Exception as ex:
+                rec["error"] = f"{type(ex).__name__}: {ex}"
+                traceback.print_exc()
+            finally:
+                if tgt is not None:
+                    tgt.close()
+    except Exception as ex:
+        LOG.setdefault(m["id"], {"repo": m["repo"]})["error"] = f"{type(ex).__name__}: {ex}"
+        traceback.print_exc()
+    finally:
+        if folder is not None and not KEEP_DOWNLOADS and str(folder).startswith(str(TEMP)):
+            shutil.rmtree(folder, ignore_errors=True)
+
+# runs that differ in one condition only: their clean behaviours against each other
+PAIRS = []
+for a in MATRIX:
+    for b in MATRIX:
+        ka, kb = tag(a), tag(b)
+        same = [k for k in ("model", "size", "dtype", "scheduler") if a.get(k) == b.get(k)]
+        if ka < kb and len(same) == 3 and a["model"] == b["model"] and ka in BASES and kb in BASES:
+            c = compare_behaviour(BASES[ka], BASES[kb]).get("", {})
+            PAIRS.append((ka, kb, c.get("agreement"), (c.get("agreement seeds") or {}).get("mean")))
+"""
+    ),
+    md("## 6 · Summary and export"),
+    code("""
+lines = [f"# doubler on real originals ({RESULTS})", "",
+         f"doubler {doubler.__version__}, diffusers {diffusers.__version__}, transformers {transformers.__version__}, "
+         f"GPU {torch.cuda.get_device_name(0) if CUDA else 'cpu'}, {STEPS} statistics steps, agreement over {SEEDS} seeds", ""]
+for name, rec in LOG.items():
+    lines.append(f"## {name} ({rec['repo']})")
+    if "error" in rec:
+        lines.append(f"- error: `{rec['error']}`")
+    if rec.get("floor"):
+        lines.append(f"- floor ({rec['seconds']} s): levels against the clean run of this entry")
+        lines += [f"  - {floor_line(r)}" for r in rec["floor"]]
+    lines.append("")
+if PAIRS:
+    lines.append("## Conditions against each other (clean runs)")
+    f = lambda v: "?" if v is None else f"{v:.3g}"
+    lines += [f"- {a} vs {b}: agreement {f(g)} (seeds: mean {f(s)})" for a, b, g, s in PAIRS]
+    lines.append("")
+(WORK / "summary.md").write_text("\\n".join(lines))
+(WORK / "log.json").write_text(json.dumps(LOG, indent=1, default=str))
+print("\\n".join(lines))
+
+import zipfile
+zip_path = WORK / f"{RESULTS}.zip"
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+    for p in [WORK / "summary.md", WORK / "log.json", *sorted((WORK / "stats").glob("*.json"))]:
+        z.write(p, p.relative_to(WORK))
+print(zip_path, f"{zip_path.stat().st_size / 1e6:.0f} MB")
+import os
+from IPython.display import FileLink, display
+display(FileLink(os.path.relpath(zip_path)))
+"""),
+]
+write(matrix_cells, "notebooks/doubler_kaggle_floor_matrix.ipynb")

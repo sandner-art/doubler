@@ -112,15 +112,10 @@ def _diffusion(pipe, spec: Spec) -> dict:
     sig = inspect.signature(pipe.__call__).parameters
     modular = is_modular(pipe)
     steps = spec.behaviour_steps
-    g = sig.get("guidance_scale")
-    g_default = g.default if g is not None and isinstance(g.default, int | float) else None
+    g_default = guidance_scale(pipe)
     # a modular pipeline guides through its guider component and has no step callback: the
     # guider's scale stands in for `guidance_scale`, the scheduler's steps for the callback
-    guider = getattr(pipe, "guider", None) if modular else None
-    if guider is not None and isinstance(getattr(guider, "guidance_scale", None), int | float):
-        g_default = guider.guidance_scale
-    else:
-        guider = None
+    guider = _guider(pipe)
     scheduler = getattr(pipe, "scheduler", None) if modular else None
 
     def run(prompt, seed, traj=None, guidance=None):
@@ -160,6 +155,12 @@ def _diffusion(pipe, spec: Spec) -> dict:
         "final": [_rl(_pool(z)) for z in finals],
         "pool": list(_pool(finals[0]).shape),
     }
+    # more seeds for the agreement (`Spec.extra["agreement_seeds"]`, default 1): one seed's
+    # prompt effects are a near-binary measure where a sampler's path oscillates (SD 1.5)
+    n_seeds = int(spec.extra.get("agreement_seeds", 1) or 1)
+    if n_seeds > 1:
+        out["final_seeds"] = [[_rl(_pool(run(p, spec.seed + 10 * k))) for p in spec.prompts]
+                              for k in range(1, n_seeds)]  # fmt: skip
     if curves:
         out["settle"] = [_r(sum(c[i] for c in curves) / len(curves)) for i in range(len(curves[0]))]
     if g_default is not None and g_default > 1:
@@ -167,6 +168,25 @@ def _diffusion(pipe, spec: Spec) -> dict:
                  for p, z in zip(spec.prompts, finals, strict=True)]  # fmt: skip
         out["cfg"] = {"guidance": g_default, "moved": _r(sum(moved) / len(moved))}
     return out
+
+
+def _guider(pipe):
+    from ..modular import is_modular
+
+    g = getattr(pipe, "guider", None) if is_modular(pipe) else None
+    return (
+        g if g is not None and isinstance(getattr(g, "guidance_scale", None), int | float) else None
+    )
+
+
+def guidance_scale(pipe) -> float | None:
+    """A pipeline's default guidance scale: its guider's (modular pipelines), else the default of
+    its `guidance_scale` argument; None without either."""
+    g = _guider(pipe)
+    if g is not None:
+        return float(g.guidance_scale)
+    p = inspect.signature(pipe.__call__).parameters.get("guidance_scale")
+    return float(p.default) if p is not None and isinstance(p.default, int | float) else None
 
 
 @contextlib.contextmanager
@@ -341,6 +361,12 @@ def compare_behaviour(teacher: dict, student: dict) -> dict:
         ag = _agreement(teacher["final"], student["final"])
         if ag is not None:
             r["agreement"] = ag
+        ts, ss = teacher.get("final_seeds"), student.get("final_seeds")
+        if ag is not None and ts and ss and len(ts) == len(ss):
+            per = [ag] + [_agreement(a, b) for a, b in zip(ts, ss, strict=True)]
+            per = [x for x in per if x is not None]
+            m = sum(per) / len(per)
+            r["agreement seeds"] = {"mean": m, "min": min(per), "max": max(per), "seeds": len(per)}
         if (
             teacher.get("settle")
             and student.get("settle")

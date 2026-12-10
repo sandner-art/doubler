@@ -709,6 +709,24 @@ guidance scale. They also ran at 256 px, a half and a quarter of the sizes they 
 at, where the transformers sit closer to theirs; a floor of SD 1.5 at 512 px would separate
 the two.
 
+**Against published work.** Imran (NeurIPS 2026 AXIOM workshop, "Why classifier-free guidance
+is fragile under quantization") writes a guided prediction's error as the unconditioned pass's
+error plus the scale times the difference of the two passes' errors: error the passes share goes
+through once, error they disagree on is multiplied. Under 4-bit SVDQuant (W4A4) the passes' errors
+are poorly aligned on SDXL, PixArt-Σ and SANA-1.6B (cosine 0.40 to 0.52) though their outputs
+agree almost perfectly, so the guided error is 4.0 to 4.9 times the unconditioned one at the
+models' default scales, and the errors disagree 17 to 82 times more than the outputs ("pollution",
+SDXL the most). Noise injected only where the passes disagree does 3.4 to 6.7 times the LPIPS
+damage of the same noise in both. That is the mechanism behind doubler's guidance column: the
+passes' outputs differ little, so the relative guidance error is large. The paper measures guided
+models only, at 1024 px and 20 steps, by LPIPS, ImageReward and CLIP (ImageReward barely moves
+where LPIPS rises), not prompt agreement, flow transformers or a guidance-distilled model. From
+0.3.1.dev8 the floor reports its three measures (`error alignment`, `amplification`, `pollution`)
+for every guided pair, and takes weight formats as levels (fp16, bf16 and GGUF's Q8_0, Q5_0 and
+Q4_0, rounded as llama.cpp does), so that quantized weights and Gaussian noise land on one scale;
+`doubler_kaggle_floor_matrix.ipynb` runs SD 1.5 at 256 and 512 px, with PNDM and Euler, in
+float32 and float16, with those formats, and FLUX.2 [klein] with the formats.
+
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at
 errors that SD 1.5 and SDXL do not survive. The settle judging of L2 pipelines (latents within
@@ -857,7 +875,8 @@ Open:
    less than SD's UNets lose. The base's guidance error (0.3.1.dev7) is as large as SD's at the
    same noise, but costs it far less: agreement 0.76 at a guidance error of 0.9, against 0.44
    (SD 1.5) and 0.17 (SDXL). SD's fragility is in how its UNet and sampler carry an error, not
-   only in its guidance scale. Open: SD 1.5's floor at 512 px, its trained size; drift and
+   only in its guidance scale. Open: SD 1.5's floor at 512 px, its trained size, with another
+   sampler and with quantized weights (`doubler_kaggle_floor_matrix.ipynb`); drift and
    distillation's guidance loss still find guidance only within one batch.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
@@ -874,6 +893,11 @@ Open:
 6. **A smoother agreement measure.** Prompt agreement uses one seed and the final latents of an
    8-step sampler at 256 px, where SD 1.5's own path oscillates; more seeds or the sampler's
    predicted clean latents per step may make it a graded measure rather than a near-binary one.
+   `Spec.extra["agreement_seeds"]` (0.3.1.dev8) adds seeds; the floor matrix runs three.
+7. **Does per-call error predict behaviour whatever its source?** Gaussian weight noise, weight
+   formats (GGUF Q8_0 to Q4_0) and an L2 double's error, at the same per-call output and
+   guidance error: if they land on one curve, the noise floor predicts a quantization's cost from
+   seconds of recorded calls (the floor matrix's formats; GRADIENT's quant report).
 
 ## 7. Prior art
 
@@ -888,5 +912,11 @@ Open:
   importance for heads, neurons, embedding channels and layers, then distillation.
 - BK-SDM (Kim et al., 2023/2024): block-removed, feature-distilled Stable Diffusion UNets.
 - Segmind SSD-1B / Vega: progressive block removal of SDXL with distillation.
+- Imran (NeurIPS 2026 AXIOM workshop), "Why classifier-free guidance is fragile under
+  quantization": the guided error as shared plus scale times disagreeing branch error; under
+  W4A4 SVDQuant, branch errors aligned 0.40 to 0.52 and 4.0 to 4.9x amplification on SDXL,
+  PixArt-Σ and SANA (section 5b). Related: DSAQuant (arXiv 2609.04031) and Diff4Diff (arXiv
+  2611.36272, with an error analysis on FLUX.2 [klein] 4B Base) write the same decomposition
+  and quantize around it; Al Shafi and Suma (arXiv 2607.08241) calibrate on the guidance gap.
 - Freepik FLUX.1 Lite (2024): removes middle MMDiT blocks of FLUX.1-dev, fine-tunes the
   neighbours; early and late blocks matter most.

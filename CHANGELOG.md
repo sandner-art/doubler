@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1.dev8
+
+- The noise floor's levels take weight formats beside noise sizes: fp16, bf16 and GGUF's Q8_0,
+  Q5_0 and Q4_0, rounded as llama.cpp's gguf-py does (`floor.FORMATS`, `floor.perturbed`); each
+  row gives the weights' relative change (`weights`).
+- For guided calls, the floor reports Imran's (NeurIPS 2026 AXIOM workshop) branch measures:
+  `error alignment` (cosine of the two passes' errors), `amplification` (guided over
+  unconditioned error at the pipeline's scale) and `pollution`.
+- Prompt agreement over several seeds: `Spec.extra["agreement_seeds"]`; the floor's rows add
+  `agreement mean`, `min` and `max`.
+- `calibrate.behaviour.guidance_scale(pipe)`: a pipeline's default scale, from its guider or
+  its `guidance_scale` argument. The floor's result carries the clean behaviour (`behaviour`).
+- `doubler_kaggle_floor_matrix.ipynb`: SD 1.5 at 256 and 512 px, PNDM and Euler, float32 and
+  float16, with noise and weight formats; FLUX.2 [klein] with the formats. The notebooks' floor
+  lines show formats, weight change, branch measures and seeds.
+
 ## 0.3.1.dev7
 
 - The noise floor measures guidance run as separate calls, as diffusers' guiders do (FLUX.3

@@ -635,3 +635,40 @@ def test_behaviour_of_a_modular_pipeline_has_settle_and_cfg(tmp_path):
     assert b["cfg"]["guidance"] == 3.5 and t.pipe.guider.guidance_scale == 3.5
     assert "step" not in vars(t.pipe.scheduler)  # the wrapper is gone
     t.close()
+
+
+def test_floor_levels_take_weight_formats():
+    """A floor level is a noise size or a weight format; GGUF types round as llama.cpp does, in
+    blocks along a tensor's rows, and leave 1-D tensors and tensors that do not split alone."""
+    from doubler.floor import FORMATS, perturbed
+
+    gen = torch.Generator().manual_seed(0)
+    w = torch.randn(64, 128)
+    err = {f: float((perturbed(w, f, gen) - w).norm() / w.norm()) for f in FORMATS}
+    assert (
+        0 < err["fp16"] < err["bf16"] < 0.01 and 0 < err["q8_0"] < err["q5_0"] < err["q4_0"] < 0.15
+    )
+    bias = torch.randn(128)
+    assert torch.equal(
+        perturbed(bias, "q4_0", gen), bias
+    )  # 1-D: kept, as GGUF keeps norms and biases
+    odd = torch.randn(8, 30)  # 30 does not split into blocks of 32
+    assert torch.equal(perturbed(odd, "q8_0", gen), odd)
+    conv = torch.randn(16, 8, 3, 3)  # rows of 72: not whole blocks of 32 either
+    assert torch.equal(perturbed(conv, "q8_0", gen), conv)
+    assert float((perturbed(w, 0.1, gen) - w).std()) == pytest.approx(0.1 * float(w.std()), rel=0.1)
+    with pytest.raises(ValueError):
+        perturbed(w, "q4_k", gen)
+
+
+def test_branch_measures_of_a_guided_pair():
+    """Imran's measures: errors the two passes share are passed once (alignment 1,
+    amplification 1); errors they disagree on are multiplied by the scale."""
+    from doubler.floor import _branch
+
+    bu, bc = torch.randn(1000), torch.randn(1000)
+    d = torch.randn(1000) * 0.01
+    rho, amp, poll = _branch(bu + d, bc + d, bu, bc, 7.5)  # shared error
+    assert rho == pytest.approx(1.0) and amp == pytest.approx(1.0, abs=1e-6)
+    rho, amp, poll = _branch(bu + d, bc - d, bu, bc, 7.5)  # opposite errors
+    assert rho == pytest.approx(-1.0) and amp == pytest.approx(14.0, rel=1e-6) and poll > 0

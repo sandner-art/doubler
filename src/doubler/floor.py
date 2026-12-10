@@ -25,11 +25,17 @@ log = logging.getLogger("doubler")
 
 
 @torch.no_grad()
-def call_errors(model, ref_outs: list, calls: list, device, dtype, pairs=None) -> dict:
+def call_errors(model, ref_outs: list, calls: list, device, dtype, pairs=None, w=None) -> dict:
     """Per-call errors of `model` against reference outputs of the same calls (`ref_outs` from
     `reference_outputs`): output (as distillation's), prompt contrast (each conditioned call
     against its partner's conditioning) and the guidance direction (conditioned minus
-    unconditioned: the halves of a guidance call, or a guider's two calls in `pairs`)."""
+    unconditioned: the halves of a guidance call, or a guider's two calls in `pairs`).
+
+    For guided calls also, as Imran (NeurIPS 2026 AXIOM workshop, "Why classifier-free guidance
+    is fragile under quantization") measures them, per pair and averaged: ``error alignment``,
+    the cosine of the two passes' errors (1: shared, passed once; lower: disagreeing, multiplied
+    by the scale); ``amplification``, the guided error over the unconditioned error at scale
+    `w`; and ``pollution``, how much more the errors disagree than the outputs do."""
     from .distil import _guided, _map, _nmse, _outputs, _swap, _to
 
     to = _to(device, dtype)
@@ -40,7 +46,7 @@ def call_errors(model, ref_outs: list, calls: list, device, dtype, pairs=None) -
     def rel(d, db):
         return float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12))
 
-    out, con, gui, ys = [], [], [], []
+    out, con, gui, ys, branch = [], [], [], [], []
     for (a, kw), ref in zip(calls, ref_outs, strict=True):
         b, bs, j = ref if len(ref) == 3 else (*ref, None)
         y = first(model(*_map(a, to), **_map(kw, to)))
@@ -49,17 +55,38 @@ def call_errors(model, ref_outs: list, calls: list, device, dtype, pairs=None) -
         h = _guided(a, kw)
         if h:
             gui.append(rel(y[h:] - y[:h], b[h:] - b[:h]))
+            branch.append(_branch(y[:h], y[h:], b[:h], b[h:], w))
         if bs is not None and j is not None:
             sw = _swap(kw, calls[j][1])
             ys_ = first(model(*_map(a, to), **_map(sw, to)))
             con.append(rel(y - ys_, b - bs))
     for c, u in pairs or []:
         gui.append(rel(ys[c] - ys[u], ref_outs[c][0] - ref_outs[u][0]))
+        branch.append(_branch(ys[u], ys[c], ref_outs[u][0], ref_outs[c][0], w))
 
     def mean(v):
+        v = [x for x in v if x is not None]
         return sum(v) / len(v) if v else None
 
-    return {"output": mean(out), "contrast output": mean(con), "guidance": mean(gui)}
+    r = {"output": mean(out), "contrast output": mean(con), "guidance": mean(gui)}
+    if branch:
+        for i, k in enumerate(("error alignment", "amplification", "pollution")):
+            r[k] = mean([x[i] for x in branch])
+    return r
+
+
+def _branch(yu, yc, bu, bc, w) -> tuple:
+    """Error alignment, amplification at scale `w`, and pollution of one guided pair (the
+    unconditioned and conditioned outputs `yu`, `yc` against their references `bu`, `bc`)."""
+    du, dc = (yu - bu).flatten().double(), (yc - bc).flatten().double()
+    nu = float(du.norm())
+    if nu == 0 or float(dc.norm()) == 0:
+        return (None, None, None)
+    rho = float(torch.dot(du, dc) / (du.norm() * dc.norm()))
+    amp = float((du + w * (dc - du)).norm()) / nu if w else None
+    h = float((bc - bu).norm()) / (float(bu.norm()) or 1.0)
+    poll = float((dc - du).norm()) / nu / h if h else None
+    return (rho, amp, poll)
 
 
 def sample_calls(calls: list, n: int) -> tuple[list, list[tuple[int, int]]]:
@@ -139,6 +166,10 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
     "contrast output", "guidance", "agreement", "prompt", "cfg", "variety"}, ...]}``; the first
     row is the clean original against itself.
 
+    A level is a noise size or a weight format (`FORMATS`: fp16, bf16 and GGUF's Q8_0, Q5_0 and
+    Q4_0), so that quantized weights land on the same measures as Gaussian noise; each row gives
+    the weights' relative change (``weights``) beside the per-call errors.
+
     `target`: an original already loaded (a ``Target``, say the one the statistics used), left
     open with its weights restored; otherwise the floor loads its own and closes it. FLUX.3
     [klein] loaded twice in a row does not fit a Kaggle session's RAM."""
@@ -158,7 +189,7 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
 
 
 def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) -> dict:
-    from .calibrate.behaviour import collect_behaviour, compare_behaviour
+    from .calibrate.behaviour import collect_behaviour, compare_behaviour, guidance_scale
     from .calibrate.drive import Spec
     from .calibrate.stats import ram
     from .distil import Recorder, _denoiser, _guided, prompts
@@ -180,7 +211,8 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
     part = partners(calls, pairs)
     refs = reference_outputs(model, calls, part, device, p_dtype)
     # the clean original against itself: what the computation alone changes (offload, kernels)
-    repeat = call_errors(model, refs, calls, device, p_dtype, pairs)
+    w = guidance_scale(t.pipe) if t.pipe is not None else None
+    repeat = call_errors(model, refs, calls, device, p_dtype, pairs, w)
     t.release()  # the denoiser ran by itself: back to offload before the pipeline runs
     base = collect_behaviour(t, spec)
     guided = bool(pairs) or any(_guided(a, k) for a, k in calls)
@@ -189,21 +221,25 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
     clean = _Clean(model)  # not twice on the GPU; on disk when large
     gen = torch.Generator(device="cpu").manual_seed(seed)
     try:
-        for sigma in levels:
+        for level in levels:
+            changed = total = 0.0
             with torch.no_grad():
                 for k, p in model.state_dict().items():
                     if not p.is_floating_point() or p.numel() < 2:
                         continue
                     c = clean.get(k).float()
-                    n = torch.randn(c.shape, generator=gen)
-                    p.copy_((c + sigma * float(c.std()) * n).to(p.dtype))
-            row = {"noise": sigma, **call_errors(model, refs, calls, device, p_dtype, pairs)}
+                    new = perturbed(c, level, gen)
+                    p.copy_(new.to(p.dtype))
+                    changed += float(((p.float().cpu() - c) ** 2).sum())
+                    total += float((c**2).sum())
+            row = {"noise": level, "weights": (changed / total) ** 0.5 if total else 0.0,
+                   **call_errors(model, refs, calls, device, p_dtype, pairs, w)}  # fmt: skip
             t.release()
             row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
             rows.append(row)
             log.info(
-                "noise floor: %g -> %s%s",
-                sigma,
+                "noise floor: %s -> %s%s",
+                level,
                 {k: v for k, v in row.items() if k != "noise"},
                 ram(),
             )
@@ -219,7 +255,35 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
         "guidance pairs": len(pairs),
         "seconds": round(time.time() - t0),
         "rows": rows,
+        "behaviour": base,  # the clean original's, to compare runs (another dtype, sampler, size)
     }
+
+
+FORMATS = ("fp16", "bf16", "q8_0", "q5_0", "q4_0")
+
+
+def perturbed(c: torch.Tensor, level, gen) -> torch.Tensor:
+    """A clean float tensor changed by one floor level: Gaussian noise of `level` times the
+    tensor's standard deviation, or a weight format (`FORMATS`) rounded and read back. GGUF types
+    are quantized as llama.cpp's gguf-py does, in blocks along the last axis of the tensor
+    flattened to (rows, -1); tensors that do not split into blocks, and 1-D ones, stay as they
+    are, as GGUF files keep norms and biases in float. K-quants (Q4_K, Q6_K) gguf-py cannot
+    write, so they are not offered."""
+    if isinstance(level, int | float):
+        return c + float(level) * float(c.std()) * torch.randn(c.shape, generator=gen)
+    if level in ("fp16", "bf16"):
+        return c.to(torch.float16 if level == "fp16" else torch.bfloat16).float()
+    if level not in FORMATS:
+        raise ValueError(f"floor level {level!r}: a noise size or one of {FORMATS}")
+    from gguf import GGML_QUANT_SIZES, GGMLQuantizationType, quants
+
+    q = GGMLQuantizationType[level.upper()]
+    block = GGML_QUANT_SIZES[q][0]
+    if c.ndim < 2 or c[0].numel() % block:
+        return c
+    rows = c.reshape(c.shape[0], -1).numpy()
+    back = quants.dequantize(quants.quantize(rows, q), q)
+    return torch.from_numpy(back.reshape(c.shape).copy()).to(c.dtype)
 
 
 class _Clean:
@@ -284,6 +348,13 @@ class _Clean:
 def _flat(cmp: dict) -> dict:
     r = cmp.get("", {})
     out = {"agreement": r.get("agreement")}
+    if "agreement seeds" in r:
+        a = r["agreement seeds"]
+        out["agreement mean"], out["agreement min"], out["agreement max"] = (
+            a["mean"],
+            a["min"],
+            a["max"],
+        )
     for k in ("prompt", "variety", "cfg"):
         if k in r and r[k].get("original"):
             out[k] = r[k]["double"] / r[k]["original"]
