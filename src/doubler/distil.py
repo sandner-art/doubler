@@ -234,6 +234,58 @@ def _guided(args, kw: dict | None = None) -> int:
     return h if torch.equal(x[:h], x[h:]) else 0
 
 
+def _latents_of(args, kw: dict):
+    x = args[0] if isinstance(args, tuple | list) and args else None
+    if x is None and kw:
+        x = kw.get("hidden_states", kw.get("sample"))
+    return x if torch.is_tensor(x) else None
+
+
+def _same(a, b) -> bool:
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        return (
+            torch.is_tensor(a) and torch.is_tensor(b) and a.shape == b.shape and torch.equal(a, b)
+        )
+    return a == b
+
+
+def guidance_pairs(calls: list) -> list[tuple[int, int]]:
+    """Guidance run as separate calls, as diffusers' guiders do (FLUX.3 [klein] base's
+    `ClassifierFreeGuidance`): consecutive calls with the same latents and timestep and other
+    text conditioning, as ``(conditioned, unconditioned)`` index pairs.
+
+    The unconditioned call of a pair is the one whose conditioning recurs in other pairs (the
+    empty or negative prompt is the same for every prompt); where nothing recurs, the second, as
+    diffusers' guiders order their passes (``pred_cond``, ``pred_uncond``)."""
+    pairs, i = [], 0
+    while i + 1 < len(calls):
+        (a0, k0), (a1, k1) = calls[i], calls[i + 1]
+        x0, x1 = _latents_of(a0, k0), _latents_of(a1, k1)
+        if (
+            x0 is not None
+            and _same(x0, x1)
+            and _same(k0.get("timestep"), k1.get("timestep"))
+            and _swap(k0, k1) is not None
+        ):
+            pairs.append((i, i + 1))
+            i += 2
+        else:
+            i += 1
+
+    def recurs(j: int, own: tuple[int, int]) -> int:
+        return sum(
+            1 for p in pairs if p != own for q in p if _swap(calls[j][1], calls[q][1]) is None
+        )
+
+    out = []
+    for p in pairs:
+        c, u = p
+        if recurs(c, p) > recurs(u, p):
+            c, u = u, c
+        out.append((c, u))
+    return out
+
+
 def guidance_loss(
     args,
     t_out,

@@ -474,6 +474,9 @@ display(FileLink(os.path.relpath(zip_path)))
 
 
 def write(cells, path):
+    # nbformat 4.5 wants an id per cell (Kaggle's papermill warns without); stable ones, so a
+    # regenerated notebook differs only where its cells do
+    cells = [{**c, "id": f"cell-{i:02d}"} for i, c in enumerate(cells)]
     nb = {
         "cells": cells,
         "metadata": {
@@ -719,4 +722,36 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_floor_flux3.ipynb",
+)
+
+FLOOR_FLUX3_BASE = """
+# doubler on Kaggle: the guidance error of FLUX.3 [klein] base
+The first FLUX.3 floor (`doubler_kaggle_floor_flux3`, 0.3.1.dev6) found that guidance costs behaviour within one architecture: at 6.6 % output error per call the base kept 0.67 of its prompt agreement, the distilled model 0.83. It could not measure the base's **guidance error**: diffusers' guider runs the conditioned and the unconditioned pass as two transformer calls, and doubler then looked for guidance only inside one batch. From 0.3.1.dev7 the floor pairs a guider's calls (same latents and timestep, consecutive), measures the prompt contrast on conditioned calls only, measures the clean row against itself, and the behaviour of a modular pipeline has a settle curve and a CFG response.
+
+This notebook runs only the base: statistics, behaviour and the noise floor of 0.3 % to 30 % of each tensor's spread. The summary's floor lines should show a guidance value and a `cfg` ratio, no longer `?`. No doubles are made.
+
+**Before running:** the FLUX Kommunity License accepted on the model's Hugging Face page, and your token in Add-ons → Secrets as `HF_TOKEN` (attached to this notebook). Kaggle: Settings → Accelerator → GPU T4 x2, Internet → On. To run unattended: Save Version → Save & Run All. About 1 hour (the first run: 47 minutes for the base's floor).
+
+Output, in `/kaggle/working`: `doubler-floor-flux3-base.zip` with the statistics and floor (`stats/`) and `summary.md`. Send the zip back.
+"""
+write(
+    variant(
+        cells,
+        FLOOR_FLUX3_BASE,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "flux3-klein-base",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ("MAKE_L2 = True ", "MAKE_L2 = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-floor-flux3-base"'),
+            (
+                "NOISE_FLOOR = []        ",
+                "NOISE_FLOOR = [0.003, 0.01, 0.03, 0.1, 0.3]\n                        ",
+            ),
+            (
+                "EXTRA_PIP = []          ",
+                'EXTRA_PIP = ["diffusers>=0.43"]\n                        ',
+            ),
+        ],
+    ),
+    "notebooks/doubler_kaggle_floor_flux3_base.ipynb",
 )

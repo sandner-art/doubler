@@ -458,6 +458,12 @@ def test_noise_floor_of_a_transformer_pipeline(name, tmp_path):
     clean, noisy = r["rows"]
     assert r["denoiser"] == "transformer" and abs(clean["agreement"] - 1) < 1e-6
     assert noisy["output"] > 0 and noisy["contrast output"] is not None
+    # FLUX.3 [klein] base guides through a guider: two calls per step, paired
+    guider = name == "flux3-klein-base"
+    assert (r["guidance pairs"] > 0) == guider
+    assert (noisy["guidance"] is not None) == guider
+    if name.startswith("flux3"):  # modular: CFG response from the guider (FLUX.1 has its own)
+        assert (noisy.get("cfg") is not None) == guider
 
 
 def test_release_hands_components_back_to_model_offload():
@@ -566,7 +572,9 @@ def test_statistics_and_noise_floor_share_one_original(tmp_path):
     from doubler.floor import noise_floor
 
     src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
-    spec = Spec(prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2)
+    spec = Spec(
+        prompts=("a red fox", "a lighthouse"), size=128, steps=2, images=2, behaviour_steps=2
+    )
     t = Target(src)
     before = {k: v.clone() for k, v in t.modules["unet"].state_dict().items()}
     collect(src, spec, target=t, behaviour=True)
@@ -577,3 +585,53 @@ def test_statistics_and_noise_floor_share_one_original(tmp_path):
     assert all(torch.equal(before[k], after[k]) for k in before)
     t.close()
     assert ram().startswith(", RAM ") and " of " in ram()
+
+
+def test_a_guiders_separate_calls_pair_up_and_stay_together():
+    """diffusers' guiders run the conditioned and the unconditioned pass as two calls with the
+    same latents and timestep; the unconditioned one is the conditioning every pair shares."""
+    from doubler.distil import guidance_pairs
+    from doubler.floor import partners, sample_calls
+
+    empty = torch.zeros(1, 4, 8)
+
+    def call(x, t, e):
+        return ((), {"hidden_states": x, "timestep": torch.tensor([t]), "encoder_hidden_states": e})
+
+    calls = []
+    for p in range(3):  # three prompts, two steps each, unconditioned pass first this time
+        e = torch.full((1, 4, 8), float(p + 1))
+        for t in (1.0, 0.5):
+            x = torch.randn(1, 16, 8)
+            calls += [call(x, t, empty), call(x, t, e)]
+    pairs = guidance_pairs(calls)
+    assert pairs == [(i + 1, i) for i in range(0, 12, 2)]  # (conditioned, unconditioned)
+    picked, idx = sample_calls(calls, 6)
+    assert len(picked) == 6 and len(idx) == 3
+    assert all(
+        torch.equal(picked[c][1]["hidden_states"], picked[u][1]["hidden_states"]) for c, u in idx
+    )
+    part = partners(picked, idx)
+    uncond = {u for _, u in idx}
+    assert all(part[u] is None for u in uncond)
+    assert all(part[c] is not None and part[c] not in uncond for c, _ in idx)
+    # one call per step (no guider): no pairs, partners as before
+    single = [call(torch.randn(1, 16, 8), 1.0, torch.full((1, 4, 8), float(p))) for p in range(4)]
+    assert guidance_pairs(single) == [] and partners(single, []) == [1, 2, 3, 0]
+
+
+def test_behaviour_of_a_modular_pipeline_has_settle_and_cfg(tmp_path):
+    """A modular pipeline has no step callback and no guidance_scale argument: the settle curve
+    comes from its scheduler's steps, the CFG response from its guider's scale."""
+    from doubler.calibrate import Spec
+    from doubler.calibrate.behaviour import collect_behaviour
+    from doubler.calibrate.stats import Target
+
+    spec = Spec(prompts=("a red fox", "a cube"), size=64, steps=2, images=2, behaviour_steps=3)
+    src = teacher(fixture_path("flux3-klein-base"), tmp_path / "o", budget="120MB", min_layers=2)
+    t = Target(src)
+    b = collect_behaviour(t, spec)
+    assert len(b["settle"]) == 3 and b["settle"][-1] == 0.0
+    assert b["cfg"]["guidance"] == 3.5 and t.pipe.guider.guidance_scale == 3.5
+    assert "step" not in vars(t.pipe.scheduler)  # the wrapper is gone
+    t.close()

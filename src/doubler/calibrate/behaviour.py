@@ -24,6 +24,7 @@ file (the `taken` field says so).
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 import math
@@ -113,6 +114,14 @@ def _diffusion(pipe, spec: Spec) -> dict:
     steps = spec.behaviour_steps
     g = sig.get("guidance_scale")
     g_default = g.default if g is not None and isinstance(g.default, int | float) else None
+    # a modular pipeline guides through its guider component and has no step callback: the
+    # guider's scale stands in for `guidance_scale`, the scheduler's steps for the callback
+    guider = getattr(pipe, "guider", None) if modular else None
+    if guider is not None and isinstance(getattr(guider, "guidance_scale", None), int | float):
+        g_default = guider.guidance_scale
+    else:
+        guider = None
+    scheduler = getattr(pipe, "scheduler", None) if modular else None
 
     def run(prompt, seed, traj=None, guidance=None):
         kw = {"output": "latents"} if modular else {"output_type": "latent"}
@@ -124,10 +133,12 @@ def _diffusion(pipe, spec: Spec) -> dict:
 
             kw["callback_on_step_end"] = cb
             kw["callback_on_step_end_tensor_inputs"] = ["latents"]
-        if guidance is not None:
+        if guidance is not None and guider is None:
             kw["guidance_scale"] = guidance
-        out = pipe(prompt=prompt, num_inference_steps=steps, height=spec.size, width=spec.size,
-                   generator=torch.Generator().manual_seed(seed), **kw)  # fmt: skip
+        with _steps_into(scheduler if traj is not None and "callback_on_step_end" not in sig else None, traj), \
+                _scale(guider, guidance):  # fmt: skip
+            out = pipe(prompt=prompt, num_inference_steps=steps, height=spec.size, width=spec.size,
+                       generator=torch.Generator().manual_seed(seed), **kw)  # fmt: skip
         return _latents(out)
 
     finals, curves = [], []
@@ -156,6 +167,43 @@ def _diffusion(pipe, spec: Spec) -> dict:
                  for p, z in zip(spec.prompts, finals, strict=True)]  # fmt: skip
         out["cfg"] = {"guidance": g_default, "moved": _r(sum(moved) / len(moved))}
     return out
+
+
+@contextlib.contextmanager
+def _steps_into(scheduler, traj):
+    """Record the latents after each sampler step (`scheduler.step`'s result), where a pipeline
+    has no step callback."""
+    if scheduler is None or not hasattr(scheduler, "step"):
+        yield
+        return
+    step = scheduler.step
+
+    def wrapped(*a, **k):
+        out = step(*a, **k)
+        x = out[0] if isinstance(out, tuple) else getattr(out, "prev_sample", out)
+        if torch.is_tensor(x):
+            traj.append(x.detach().float().cpu())
+        return out
+
+    scheduler.step = wrapped
+    try:
+        yield
+    finally:
+        del scheduler.step  # the class's method again
+
+
+@contextlib.contextmanager
+def _scale(guider, guidance):
+    """A modular pipeline's guider at another scale for one run (1: no unconditioned pass)."""
+    if guider is None or guidance is None:
+        yield
+        return
+    old = guider.guidance_scale
+    guider.guidance_scale = guidance
+    try:
+        yield
+    finally:
+        guider.guidance_scale = old
 
 
 def _mean_pairwise(zs: list) -> float:

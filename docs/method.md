@@ -653,15 +653,23 @@ original; for a quantization, which sets the size of the weight error, the base 
 well or better.
 
 Two measurements are missing for the base, and its contrast column is left out. Its guider
-runs the conditioned and the unconditioned pass as two transformer calls, while doubler finds
-guidance only in a call whose batch holds the latents twice (`distil._guided`, as SD's pipelines
-call their UNets): the guidance column stayed empty. The modular pipeline's `__call__` has no
+runs the conditioned and the unconditioned pass as two transformer calls (conditioned first,
+then the empty prompt's, the same for every prompt), while 0.3.1.dev6 found guidance only in a
+call whose batch holds the latents twice (`distil._guided`, as SD's pipelines call their
+UNets): the guidance column stayed empty. The modular pipeline's `__call__` has no
 `guidance_scale` or step callback, so the behaviour has no CFG response and no settle curve
-for either model. And the prompt contrast swaps conditioning between recorded calls: pairs of
-two unconditioned calls (both with the empty negative prompt) have nearly no difference to
-measure, which puts a floor of about 0.1 under the base's contrast column (0.096 at the
-smallest noise). Pairing a guider's calls by step (same latents and timestep, consecutive), and
-skipping partners with the same conditioning, would give both.
+for either model. And the prompt contrast swapped in the next sampled call's conditioning,
+which for the base was as often the empty prompt as another prompt: its contrast column mixes
+the prompt contrast with the guidance direction, and does not compare with the distilled
+model's (its floor of about 0.1 at the smallest noise is not explained).
+
+0.3.1.dev7 measures them: `distil.guidance_pairs` pairs a guider's calls (consecutive, same
+latents and timestep, other conditioning; the unconditioned one is the conditioning that
+recurs across pairs), the floor samples pairs whole and measures guidance on them, the prompt
+contrast pairs conditioned calls only, and the clean row is the clean original measured against
+itself rather than set to zero. A modular pipeline's behaviour takes its settle curve from the
+scheduler's steps and its CFG response from the guider's scale.
+`doubler_kaggle_floor_flux3_base.ipynb` reruns the base.
 
 RAM stayed under 21 GB of 31.3 with each original loaded once for statistics and floor.
 
@@ -799,8 +807,9 @@ Open:
    FLUX.3 [klein] comes distilled (no guidance, 16 steps) and as an undistilled base with
    classifier-free guidance: the noise floor of the pair (section 5b) says guidance costs
    behaviour within one architecture (agreement 0.67 against 0.83 at 6.6 % per call), but far
-   less than SD's UNets lose. Open: the base's guidance error, measured once a guider's separate
-   calls are paired.
+   less than SD's UNets lose. Open: the base's guidance error (the floor measures it from
+   0.3.1.dev7, `doubler_kaggle_floor_flux3_base.ipynb`); drift and distillation's guidance loss
+   still find guidance only within one batch.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?

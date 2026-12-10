@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1.dev7
+
+- The noise floor measures guidance run as separate calls, as diffusers' guiders do (FLUX.3
+  [klein] base's `ClassifierFreeGuidance`): `distil.guidance_pairs` pairs consecutive calls with
+  the same latents and timestep and other conditioning, the floor samples the pairs whole
+  (`floor.sample_calls`) and reports their guidance error. The prompt contrast now pairs
+  conditioned calls only (`floor.partners`): with a guider it had swapped in the empty prompt as
+  often as another prompt. The clean row is measured (the original against itself) rather than
+  set to zero; the result names its `guidance pairs`.
+- Behaviour of a modular pipeline: the settle curve from its scheduler's steps (it has no step
+  callback) and the CFG response from its guider's scale.
+- `doubler_kaggle_floor_flux3_base.ipynb`: the base's floor again, with its guidance error.
+- Method: the FLUX.3 [klein] floor (0038), corrected: the base's contrast column mixed the
+  prompt contrast with the guidance direction.
+- Notebooks carry cell ids (nbformat 4.5), so papermill no longer warns.
+
 ## 0.3.1.dev6
 
 - Fix: with 0.3.1.dev5 the noise floor of FLUX.3 [klein] ran the Kaggle session out of RAM

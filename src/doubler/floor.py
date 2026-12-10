@@ -25,10 +25,11 @@ log = logging.getLogger("doubler")
 
 
 @torch.no_grad()
-def call_errors(model, ref_outs: list, calls: list, device, dtype) -> dict:
-    """Per-call errors of `model` against reference outputs of the same calls: output (as
-    distillation's), prompt contrast (each call against the next call's conditioning) and the
-    guidance direction (conditioned minus unconditioned half of a guidance call)."""
+def call_errors(model, ref_outs: list, calls: list, device, dtype, pairs=None) -> dict:
+    """Per-call errors of `model` against reference outputs of the same calls (`ref_outs` from
+    `reference_outputs`): output (as distillation's), prompt contrast (each conditioned call
+    against its partner's conditioning) and the guidance direction (conditioned minus
+    unconditioned: the halves of a guidance call, or a guider's two calls in `pairs`)."""
     from .distil import _guided, _map, _nmse, _outputs, _swap, _to
 
     to = _to(device, dtype)
@@ -36,24 +37,98 @@ def call_errors(model, ref_outs: list, calls: list, device, dtype) -> dict:
     def first(y):
         return next(iter(_outputs(y).values())).float()
 
-    out, con, gui = [], [], []
-    for i, ((a, kw), (b, bs)) in enumerate(zip(calls, ref_outs, strict=True)):
+    def rel(d, db):
+        return float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12))
+
+    out, con, gui, ys = [], [], [], []
+    for (a, kw), ref in zip(calls, ref_outs, strict=True):
+        b, bs, j = ref if len(ref) == 3 else (*ref, None)
         y = first(model(*_map(a, to), **_map(kw, to)))
+        ys.append(y)
         out.append(float(_nmse(y, b)))
         h = _guided(a, kw)
         if h:
-            d, db = y[h:] - y[:h], b[h:] - b[:h]
-            gui.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))
-        sw = _swap(kw, calls[(i + 1) % len(calls)][1])
-        if sw is not None and bs is not None:
-            ys = first(model(*_map(a, to), **_map(sw, to)))
-            d, db = y - ys, b - bs
-            con.append(float(((d - db) ** 2).mean() / (db**2).mean().clamp_min(1e-12)))
+            gui.append(rel(y[h:] - y[:h], b[h:] - b[:h]))
+        if bs is not None and j is not None:
+            sw = _swap(kw, calls[j][1])
+            ys_ = first(model(*_map(a, to), **_map(sw, to)))
+            con.append(rel(y - ys_, b - bs))
+    for c, u in pairs or []:
+        gui.append(rel(ys[c] - ys[u], ref_outs[c][0] - ref_outs[u][0]))
 
     def mean(v):
         return sum(v) / len(v) if v else None
 
     return {"output": mean(out), "contrast output": mean(con), "guidance": mean(gui)}
+
+
+def sample_calls(calls: list, n: int) -> tuple[list, list[tuple[int, int]]]:
+    """About `n` of `calls`, evenly spread, a guider's pairs kept together: ``(calls, pairs)``
+    with the pairs as indices into the returned list."""
+    from .distil import guidance_pairs
+
+    pairs = guidance_pairs(calls)
+    second = {u if u > c else c for c, u in pairs}
+    first_of = {min(c, u): (c, u) for c, u in pairs}
+    units = [first_of.get(i, (i,)) for i in range(len(calls)) if i not in second]
+    k = max(1, round(n / (2 if pairs else 1)))
+    if len(units) > k:
+        units = (
+            [units[round(i * (len(units) - 1) / (k - 1))] for i in range(k)] if k > 1 else units[:1]
+        )
+    out, idx = [], []
+    for unit in units:
+        start = len(out)
+        out.extend(calls[i] for i in sorted(unit))
+        if len(unit) == 2:
+            c, u = unit
+            idx.append((start + (c > u), start + (u > c)))
+    return out, idx
+
+
+def partners(calls: list, pairs: list[tuple[int, int]]) -> list[int | None]:
+    """For each call, the call whose text conditioning its prompt contrast swaps in: the next
+    conditioned call with other conditioning (unconditioned calls get none; guidance measures
+    what the prompt changes against the empty prompt). Without guider pairs, the next call, as
+    before."""
+    from .distil import _swap
+
+    n = len(calls)
+    if not pairs:
+        return [(i + 1) % n if _swap(calls[i][1], calls[(i + 1) % n][1]) is not None else None
+                for i in range(n)]  # fmt: skip
+    uncond = {u for _, u in pairs}
+    out = []
+    for i in range(n):
+        j = None
+        if i not in uncond:
+            for d in range(1, n):
+                k = (i + d) % n
+                if k not in uncond and _swap(calls[i][1], calls[k][1]) is not None:
+                    j = k
+                    break
+        out.append(j)
+    return out
+
+
+@torch.no_grad()
+def reference_outputs(model, calls: list, part: list, device, dtype) -> list:
+    """``(output, output with the partner's conditioning, partner)`` per call."""
+    from .distil import _map, _outputs, _swap, _to
+
+    to = _to(device, dtype)
+
+    def first(y):
+        return next(iter(_outputs(y).values())).float()
+
+    refs = []
+    for (a, kw), j in zip(calls, part, strict=True):
+        b = first(model(*_map(a, to), **_map(kw, to)))
+        bs = None
+        if j is not None:
+            bs = first(model(*_map(a, to), **_map(_swap(kw, calls[j][1]), to)))
+        refs.append((b, bs, j))
+    return refs
 
 
 def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), device: str | None = None,
@@ -86,7 +161,7 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
     from .calibrate.behaviour import collect_behaviour, compare_behaviour
     from .calibrate.drive import Spec
     from .calibrate.stats import ram
-    from .distil import Recorder, _denoiser, _guided, _map, _outputs, _swap, _to, prompts
+    from .distil import Recorder, _denoiser, _guided, prompts
 
     log.info("noise floor: %s ready (%.0f s%s)", t.source, time.time() - t0, ram())
     name = _denoiser(t) if t.pipe is not None else None
@@ -101,23 +176,15 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
                      images=spec.images))  # fmt: skip
     finally:
         rec.close()
-    calls = rec.calls
-    if len(calls) > n_calls:
-        calls = [calls[round(i * (len(calls) - 1) / (n_calls - 1))] for i in range(n_calls)]
-    to = _to(device, p_dtype)
-    with torch.no_grad():
-        refs = []
-        for i, (a, kw) in enumerate(calls):
-            b = next(iter(_outputs(model(*_map(a, to), **_map(kw, to))).values())).float()
-            sw = _swap(kw, calls[(i + 1) % len(calls)][1])
-            bs = None
-            if sw is not None:
-                bs = next(iter(_outputs(model(*_map(a, to), **_map(sw, to))).values())).float()
-            refs.append((b, bs))
+    calls, pairs = sample_calls(rec.calls, n_calls)
+    part = partners(calls, pairs)
+    refs = reference_outputs(model, calls, part, device, p_dtype)
+    # the clean original against itself: what the computation alone changes (offload, kernels)
+    repeat = call_errors(model, refs, calls, device, p_dtype, pairs)
     t.release()  # the denoiser ran by itself: back to offload before the pipeline runs
     base = collect_behaviour(t, spec)
-    rows = [{"noise": 0.0, "output": 0.0, "contrast output": 0.0,
-             "guidance": 0.0 if any(_guided(a, k) for a, k in calls) else None,
+    guided = bool(pairs) or any(_guided(a, k) for a, k in calls)
+    rows = [{"noise": 0.0, **repeat, "guidance": repeat["guidance"] if guided else None,
              **_flat(compare_behaviour(base, base))}]  # fmt: skip
     clean = _Clean(model)  # not twice on the GPU; on disk when large
     gen = torch.Generator(device="cpu").manual_seed(seed)
@@ -130,7 +197,7 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
                     c = clean.get(k).float()
                     n = torch.randn(c.shape, generator=gen)
                     p.copy_((c + sigma * float(c.std()) * n).to(p.dtype))
-            row = {"noise": sigma, **call_errors(model, refs, calls, device, p_dtype)}
+            row = {"noise": sigma, **call_errors(model, refs, calls, device, p_dtype, pairs)}
             t.release()
             row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
             rows.append(row)
@@ -146,7 +213,13 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
             for k, p in model.state_dict().items():
                 p.copy_(clean.get(k))
         clean.close()
-    return {"denoiser": name, "calls": len(calls), "seconds": round(time.time() - t0), "rows": rows}
+    return {
+        "denoiser": name,
+        "calls": len(calls),
+        "guidance pairs": len(pairs),
+        "seconds": round(time.time() - t0),
+        "rows": rows,
+    }
 
 
 class _Clean:
