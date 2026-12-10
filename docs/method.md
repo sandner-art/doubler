@@ -622,6 +622,49 @@ larger. This is the mechanism behind SD's L2 doubles losing it (they reached 4.5
 the original's latents, where FLUX.2 [klein]'s own noise keeps 0.91), and the reason to expect
 more of an L2 double of a guidance-distilled transformer.
 
+**FLUX.3 [klein] and its base** (Kaggle, 2026-12-10, 0.3.1.dev6; bfloat16 with a
+ComponentsManager offloading on a T4, 256 px, 8 steps; 36 and 47 minutes for the floors). One
+architecture (the 5.6B `Flux3Transformer2DModel`, the Qwen3-VL-4B encoder), two trainings: the
+distilled model makes one call per step and no guidance, the base runs a `ClassifierFreeGuidance`
+guider at 3.5.
+
+| Noise | distilled: output / contrast | agreement | base: output | agreement |
+|---|---|---|---|---|
+| 0.003 | 0.00018 / 0.026 | 1.00 | 0.00008 | 1.00 |
+| 0.01 | 0.00068 / 0.036 | 0.99 | 0.00022 | 0.99 |
+| 0.03 | 0.0045 / 0.11 | 0.98 | 0.00099 | 0.99 |
+| 0.1 | 0.046 / 0.70 | 0.93 | 0.0094 | 0.91 |
+| 0.3 | 0.37 / 6.5 | 0.31 | 0.11 | 0.61 |
+
+At the same per-call output error (interpolated on a log scale between rows):
+
+| Output error per call | SD 1.5 | SDXL | FLUX.2 [klein] | FLUX.3 [klein] | FLUX.3 [klein] base |
+|---|---|---|---|---|---|
+| ~0.6 % | 0.63 | 0.69 | 0.98 | 0.98 | 0.92 |
+| ~6.6 % | 0.43 | 0.19 | 0.91 | 0.83 | 0.67 |
+
+Guidance costs behaviour within one architecture: at 6.6 % per call the guided base keeps 0.67
+of its agreement, the distilled model 0.83. The cost is far smaller than SD's (0.43, 0.19), so
+guidance at 3.5 does not explain all of the UNets' fragility; their scales (7.5 and 5.0) amplify
+more, and the architecture and its training may account for the rest. Per weight-noise size the
+base is the more robust one (0.61 against 0.31 at 0.3): its per-call error is four to five times
+smaller for the same noise. For a double, judged per call, the distilled model is the easier
+original; for a quantization, which sets the size of the weight error, the base holds up as
+well or better.
+
+Two measurements are missing for the base, and its contrast column is left out. Its guider
+runs the conditioned and the unconditioned pass as two transformer calls, while doubler finds
+guidance only in a call whose batch holds the latents twice (`distil._guided`, as SD's pipelines
+call their UNets): the guidance column stayed empty. The modular pipeline's `__call__` has no
+`guidance_scale` or step callback, so the behaviour has no CFG response and no settle curve
+for either model. And the prompt contrast swaps conditioning between recorded calls: pairs of
+two unconditioned calls (both with the empty negative prompt) have nearly no difference to
+measure, which puts a floor of about 0.1 under the base's contrast column (0.096 at the
+smallest noise). Pairing a guider's calls by step (same latents and timestep, consecutive), and
+skipping partners with the same conditioning, would give both.
+
+RAM stayed under 21 GB of 31.3 with each original loaded once for statistics and floor.
+
 **Where it runs** (`doubler.floor.drift`, 0.3.0.dev10): both pipelines run the same prompts
 and seeds, their denoiser calls pair up in order, and each pair is measured twice: on the
 original's latents (each model with its own text conditioning) and on the double's own
@@ -754,8 +797,10 @@ Open:
    transformer, and a T4 holds the original's 8 GB transformer beside a student only if the
    student is small or the original's outputs are recorded first.
    FLUX.3 [klein] comes distilled (no guidance, 16 steps) and as an undistilled base with
-   classifier-free guidance: the noise floor of the pair (`doubler_kaggle_floor_flux3.ipynb`) is
-   the same test with one architecture.
+   classifier-free guidance: the noise floor of the pair (section 5b) says guidance costs
+   behaviour within one architecture (agreement 0.67 against 0.83 at 6.6 % per call), but far
+   less than SD's UNets lose. Open: the base's guidance error, measured once a guider's separate
+   calls are paired.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?
