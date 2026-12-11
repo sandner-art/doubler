@@ -595,6 +595,24 @@ def _train(
             "blocks": bool(pairs), "terms_first": terms_first, "terms_last": terms}  # fmt: skip
 
 
+def _make_room(teacher, student, name, device) -> None:
+    """Only what trains `name` on the GPU: the teacher's other components back to model offload
+    (one called directly stays on the GPU until the pipeline's next component runs, and FLUX.2
+    [klein]'s 8 GB transformer beside its 8 GB Qwen3 encoder ran a T4 out of memory), and the
+    double's other components on the CPU (they are saved from there)."""
+    import gc
+
+    teacher.release()
+    if str(device).startswith("cuda"):
+        for other, m in student.modules.items():
+            if other != name and hasattr(m, "to"):
+                m.to("cpu")
+        student.modules[name].to(device)
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300, lr: float = 3e-4,
            device: str | None = None, dtype: str = "auto", offload: bool | str = False, n_prompts: int | Sequence[str] = 32,
            seed: int = 0, variant: str | None = None, contrast: float = 3.0, blocks: bool = True,
@@ -676,9 +694,13 @@ def distil(double_dir, source, spec: Spec | None = None, steps: int | dict = 300
         on_step = None
         if checkpoints and k in ("unet", "transformer"):
             on_step = _checkpointer(student, plan, double_dir, set(checkpoints), curve)
+        _make_room(teacher, student, n, device)
         out.append(_train(n, t_mod, student.modules[n], calls, selected(W, double_dir, n), n_steps, lr, device, t_dtype,
                           k in taps, log, layers.get(k), contrast, stacks.get(k), cond_W, blocks, on_step,
                           schedule, guidance))  # fmt: skip
+        s_mod = student.modules[n]
+        s_mod.zero_grad(set_to_none=True)  # the gradients would stay on the GPU for the next component
+        s_mod.requires_grad_(False)
         if curve:
             out[-1]["checkpoints"] = curve
     teacher.close()

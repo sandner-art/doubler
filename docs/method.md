@@ -559,29 +559,60 @@ Its agreement column compared different starting noise (section 5b, the float16 
 is void; the rerun below replaces it.
 
 **The learning curve from matched noise** (Kaggle, 2026-12-11, 0.3.1.dev12,
-`doubler_kaggle_l2_rerun.ipynb`; the same recipe, 2.8 hours on a T4; agreement over 3 seeds per
-prompt; "predicted" is the agreement the SD 1.5 floor at 256 px gives for the checkpoint's
-per-call errors on its training calls, interpolated in log error between the floor's rows by
-output / prompt contrast / guidance error, agreement over 3 seeds from the floor matrix):
+`doubler_kaggle_l2_rerun.ipynb`; the same recipe, 2.8 hours on a T4). Agreement is the first
+seed's: the report ran 3 seeds but gave only the first until 0.3.1.dev14, and the checkpoints'
+weights were not kept, so the double's mean over seeds is not known. "Predicted" is the first
+seed's agreement that noise of the checkpoint's per-call errors (on its training calls) leaves in
+the SD 1.5 floor at 256 px (floor matrix: 0.73, 0.65 and 0.20 at output errors 0.06 %, 0.55 % and
+6.2 %), interpolated in log error by output / prompt contrast / guidance error; ">" marks an error
+beyond the floor's largest, where its last row is shown:
 
 | UNet step | output | prompt contrast | guidance | agreement | predicted | spread | CFG |
 |---|---|---|---|---|---|---|---|
-| 1000 | 0.21 | 0.99 | 1.00 | 0.06 | 0.12 / 0.12 / 0.12 | 0.09x | 0.08x |
-| 3000 | 0.15 | 0.96 | 1.00 | 0.13 | 0.12 / 0.12 / 0.12 | 0.16x | 0.14x |
-| 6000 | 0.08 | 0.81 | 0.97 | 0.12 | 0.12 / 0.16 / 0.12 | 0.28x | 0.25x |
-| 10000 | 0.06 | 0.64 | 0.94 | 0.33 | 0.15 / 0.22 / 0.12 | 0.53x | 0.57x |
-| 15000 | 0.03 | 0.57 | 0.74 | 0.33 | 0.26 / 0.26 / 0.20 | 0.61x | 0.64x |
+| 1000 | 0.21 | 0.99 | 1.00 | 0.06 | 0.20> / 0.20 / 0.20 | 0.09x | 0.08x |
+| 3000 | 0.15 | 0.96 | 1.00 | 0.13 | 0.20> / 0.21 / 0.20 | 0.16x | 0.14x |
+| 6000 | 0.08 | 0.81 | 0.97 | 0.12 | 0.20> / 0.25 / 0.21 | 0.28x | 0.25x |
+| 10000 | 0.06 | 0.64 | 0.94 | 0.33 | 0.21 / 0.31 / 0.22 | 0.53x | 0.57x |
+| 15000 | 0.03 | 0.57 | 0.74 | 0.33 | 0.31 / 0.34 / 0.28 | 0.61x | 0.64x |
 
 Training repeats itself: every loss part matches the first run's to 0.02. Measured from one
 noise, the double does learn where its prompts move the picture, in part: agreement stays near
 0.1 to 6000 steps, then rises to 0.33 at 10000 and stays there as the learning rate falls to
-zero (output error 6 % to 3 %, guidance error 0.94 to 0.74 in that span). Against the noise
-floor the double sits on the curve or a little above it: noise that gives the same per-call
-errors gives 0.12 for the first three checkpoints and 0.20 to 0.26 for the last, the double
-0.06 to 0.13 and 0.33. The floor has three rows in this range and agreement over the report's prompts and
-3 seeds scatters, so "on the curve" is all these numbers carry. Drift's larger errors on the
-double's own latents (20 % at 15000, the first run) predict less than it reaches; agreement
-seems to follow the errors on the original's path more than on its own.
+zero (output error 6 % to 3 %, guidance error 0.94 to 0.74 in that span). At 15000 steps it
+sits on the noise curve: noise of its per-call errors leaves 0.28 to 0.34, it has 0.33. Up to
+6000 steps its errors are beyond what the floor measured. One seed's agreement scatters (the
+floor's three seeds at 256 px span 0.07 to 0.20 at noise 0.1), so "on the curve" is all these
+numbers carry. Drift's larger errors on the double's own latents (20 % at 15000, the first run)
+predict less than it reaches; agreement seems to follow the errors on the original's path more
+than on its own.
+
+**The double at 512 px** (Kaggle, 2026-12-11, 0.3.1.dev13, `doubler_kaggle_l2_512.ipynb`, 4.2
+hours; the same double and recipe with its statistics, recorded calls and behaviour at 512 px,
+6000 UNet steps; agreement the first seed's). The run measured the 512 px floor again: it
+repeats the floor matrix's to the last digit (output 0.03 %, 0.25 %, 3.4 % at noise 0.01, 0.03,
+0.1; agreement 0.98, 0.91, 0.79).
+
+| UNet step | output | prompt contrast | guidance | agreement | spread | CFG |
+|---|---|---|---|---|---|---|
+| 1000 | 0.19 | 0.99 | 1.00 | 0.08 | 0.15x | 0.17x |
+| 3000 | 0.13 | 0.98 | 1.05 | 0.25 | 0.35x | 0.34x |
+| 6000 | 0.06 | 0.75 | 0.96 | 0.42 | 0.44x | 0.48x |
+
+At the same step and about the same per-call errors the 512 px double keeps far more than the
+256 px one (6000 steps: 0.42 against 0.12, output error 6.3 % against 7.7 %), as the floor
+suggests: the same noise costs SD 1.5 far less at its trained size. Whether the double sits on
+the 512 px curve is not known yet: its errors are above the largest the floor has measured
+(`doubler_kaggle_floor_512_wide.ipynb` extends it).
+
+**FLUX.2 [klein]'s floor with seeds** (Kaggle, 2026-12-11, 0.3.1.dev13, from
+`doubler_kaggle_l2_flux2.ipynb`; 256 px, agreement of the first seed and mean over 3):
+noise 0.01, 0.03, 0.1, 0.3 give per-call output error 0.15 %, 0.81 %, 6.8 %, 48 % and agreement
+0.997 (0.995), 0.985 (0.986), 0.92 (0.87), 0.46 (0.50). At 6 to 7 % per call SD 1.5 at 256 px
+keeps 0.20 (mean 0.12) and FLUX.2 [klein] 0.92 (0.87); the first seed's agreement falls
+to 0.5 at about 1.2 % per call in SD 1.5 at 256 px and about 41 % in FLUX.2 [klein] (log-linear
+between the floor's rows), some 30 times the error. Its L2 double ran out of GPU memory when the text
+encoder's training began (the original's transformer, left on the GPU by model offload, beside
+its text encoder); 0.3.1.dev14 makes room before each component trains.
 
 Per call the double keeps learning: its output error falls to 3 %, its error on what a prompt
 changes from 0.99 to 0.57 and still falling when the learning rate reached zero; its prompt
@@ -623,7 +654,7 @@ Agreement is a sensitive measure: errors far below anything a double reaches alr
 tenth of it (SD 1.5: 0.87 at 0.006 % output error), and it falls slowly over two decades of
 error before it collapses. The 15000-step double of SD 1.5 (output 0.03, contrast 0.57 in
 training) sits between the 0.03 and 0.1 rows, where noise of the same size leaves agreement
-0.43 to 0.63 (one seed; over 3 seeds the floor matrix has 0.63 and 0.12). Its first report gave
+0.43 to 0.63 (one seed; the floor matrix has 0.65 and 0.20 for its first seed, 0.63 and 0.12 over 3). Its first report gave
 0.10, from other starting noise than the original's (the float16 diagnosis); measured from one
 noise, it has 0.33 (the learning curve from matched noise, above), on the noise curve. Drift
 (below) finds its errors 4.5 % per call on the original's latents and 20 % on its own.

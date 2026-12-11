@@ -794,3 +794,20 @@ def test_first_departure_names_the_largest():
             {"step": 1, "latents in": 2.0}]  # fmt: skip
     assert first_departure(rows) == "step 0: latents in 1.41"
     assert first_departure([{"step": 0, "output": 1e-5}]) == "none above 0.1%"
+
+
+def test_l2_report_gives_the_seed_mean_of_the_agreement():
+    from doubler.report import Report
+
+    rep = Report.__new__(Report)
+    rep.checks, rep.plan = [], {"wiring": {}, "components": {}}
+    rep.add = lambda group, cid, status, detail, comp=None: rep.checks.append((cid, detail))
+    t = {"kind": "diffusion", "final": [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+         "final_seeds": [[[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]],
+         "settle": [1.0, 0.5, 0.0]}  # fmt: skip
+    s = {"kind": "diffusion", "final": [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+         "final_seeds": [[[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]], [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]],
+         "settle": [1.0, 0.5, 0.0]}  # fmt: skip
+    rep._behaviour_checks("L2", t, s)
+    detail = dict(rep.checks)["behaviour.agreement"]
+    assert "cosine 1.00 (seeds: mean 0.50, -0.50 to 1.00)" in detail, detail

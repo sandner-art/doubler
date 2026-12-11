@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.1.dev14
+
+- Distillation makes room on the GPU before each component trains: the original's other
+  components go back to model offload (`Target.release`) and the double's other components to the
+  CPU, and a trained component's gradients are dropped. FLUX.2 [klein]'s L2 double ran a T4 out of
+  memory when its text encoder's training began, with the original's 8 GB transformer still on
+  the GPU beside its 8 GB Qwen3 encoder.
+- The L2 report gives the prompt agreement's mean and range over seeds when the spec takes more
+  than one (`Spec.extra["agreement_seeds"]`), after the first seed's: "cosine 0.42 (seeds: mean
+  ..., ... to ...)". The notebooks' summaries show the mean. Until now an L2 report gave the first
+  seed's agreement only, while the noise floor gave both.
+- `doubler_kaggle_floor_512_wide.ipynb`: SD 1.5's noise floor at 512 px at noise 0.15 to 0.5.
+- `doubler_kaggle_l2_flux2.ipynb` runs without its noise floor (measured in its first run).
+
 ## 0.3.1.dev13
 
 - `focus` (`make`, `plan_double`; `L2_FOCUS` in the notebooks): components that get the budget

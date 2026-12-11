@@ -670,8 +670,12 @@ class Report:
             pipe = l2 and "settle" in r
             if "agreement" in r:
                 a = r["agreement"]
+                sd = r.get("agreement seeds")  # more seeds (Spec.extra["agreement_seeds"]): the first seed's
+                seeds = (f" (seeds: mean {sd['mean']:.2f}, {sd['min']:.2f} to {sd['max']:.2f})"  # cosine, then all
+                         if sd and sd.get("seeds", 1) > 1 else "")  # fmt: skip
                 self.add("behaviour", "behaviour.agreement", INFO if pipe else judge(a >= 0.5, a >= 0.2),
                          f"what each prompt changes in the final latents (8x8) agrees with the original: cosine {a:.2f}"
+                         + seeds
                          + ("; L2 pipelines: reported, not judged (it needs per-call errors near 0.5 %, the noise "
                             "floor)" if pipe else base), comp)  # fmt: skip
             if "settle" in r:

@@ -1,6 +1,7 @@
 """Write the Kaggle notebooks in notebooks/ from one template: python scripts/kaggle_notebooks.py
 
 - doubler_kaggle.ipynb: statistics, behaviour and L0/L1/L2 doubles of all the models below;
+- doubler_kaggle_floor_512_wide.ipynb: SD 1.5's noise floor at 512 px at larger errors;
 - doubler_kaggle_l2_512.ipynb: SD 1.5's L2 double at 512 px, with its noise floor;
 - doubler_kaggle_l2_flux2.ipynb: an L2 double of FLUX.2 [klein] 4B, with its noise floor;
 - doubler_kaggle_l2_rerun.ipynb: the SD 1.5 learning curve again, from matched noise (0.3.1.dev12);
@@ -231,7 +232,9 @@ def brief(beh):
     """Prompt agreement, prompt spread and CFG response from a report's behaviour checks."""
     import re
     get = lambda k, pat: (re.search(pat, beh.get(k, "")) or [None, "?"])[1]
-    return (f"agreement {get('behaviour.agreement', r'cosine ([-0-9.]+)')}, "
+    mean = get('behaviour.agreement', r'seeds: mean ([-0-9.]+)')
+    return (f"agreement {get('behaviour.agreement', r'cosine ([-0-9.]+)')}"
+            + (f" (seeds: mean {mean})" if mean != "?" else "") + ", "
             f"prompt {get('behaviour.prompt', r', ([0-9.]+x)')}, cfg {get('behaviour.cfg', r', ([0-9.]+x)')}")
 
 def floor_line(row):
@@ -702,13 +705,15 @@ write(
 
 L2_FLUX2 = """
 # doubler on Kaggle: an L2 double of FLUX.2 [klein] 4B, against its noise floor
-FLUX.2 [klein] keeps its prompt behaviour at per-call errors that cost SD 1.5 most of it (noise floor; Q4_0 weights keep agreement 0.95). An L2 double of SD 1.5 keeps about what noise of its per-call error leaves (agreement 0.33 at 256 px). Does an L2 double of FLUX.2 [klein] do the same, and so keep far more?
+FLUX.2 [klein] keeps its prompt behaviour at per-call errors that cost SD 1.5 most of it. Its noise floor (first run of this notebook, 11 December 2026; 256 px, seed 0): per-call output error 0.15 % keeps prompt agreement 0.997, 0.8 % keeps 0.985, 6.8 % keeps 0.92, 48 % keeps 0.46. SD 1.5 at 256 px keeps 0.20 at 6.2 %. An L2 double of SD 1.5 keeps about what noise of its per-call error leaves. Does an L2 double of FLUX.2 [klein] do the same, and so keep far more?
 
-The double: 1.5 GB, its budget given to the transformer first (`L2_FOCUS`): 8 of 24 heads, 5 of 5 double and 8 of 20 single blocks (`L2_MIN_LAYERS = 8`), 0.27 B of 3.9 B parameters; the text encoder (Qwen3 4B, 27 layers, which FLUX.2 reads at three depths) at its narrowest. Text encoder 1000 steps, transformer **6000 steps**, reported at steps 1000, 3000 and 6000. The original's **noise floor** (noise 0.01, 0.03, 0.1, 0.3) is measured in the same run, on the same yardstick. 256 px, agreement over 3 seeds per prompt; seeded noise in float32 (doubler 0.3.1.dev12 or later, checked after the install).
+The first run ran out of GPU memory when the text encoder's training began: model offload had left the 8 GB transformer on the GPU beside the 8 GB Qwen3 encoder. doubler 0.3.1.dev14 hands every other component back to offload, and moves the double's other components to the CPU, before each component trains.
 
-Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. The T4 has no native bf16, so FLUX.2 runs slowly: probably 3 to 6 hours; the log times each checkpoint. To run unattended: Save Version → Save & Run All.
+The double: 1.5 GB, its budget given to the transformer first (`L2_FOCUS`): 8 of 24 heads, 5 of 5 double and 8 of 20 single blocks (`L2_MIN_LAYERS = 8`), 0.27 B of 3.9 B parameters; the text encoder (Qwen3 4B, 27 layers, which FLUX.2 reads at three depths) at its narrowest. Text encoder 1000 steps, transformer **6000 steps**, reported at steps 1000, 3000 and 6000. No noise floor this time (measured above). 256 px, agreement for seed 0 and over 3 seeds; seeded noise in float32 (checked after the install).
 
-Output, in `/kaggle/working`: `doubler-l2-flux2.zip` with the statistics and floor (`stats/flux2-klein-4b.stats.json`, `.floor.json`), the double's and each checkpoint's reports and configs (`doubles/flux2-klein-4b-l2`) and `summary.md`. Send the zip back.
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. The T4 has no native bf16, so FLUX.2 runs slowly: statistics and recording take about 35 minutes before training starts, the training probably 2 to 5 hours; the log times each checkpoint. To run unattended: Save Version → Save & Run All.
+
+Output, in `/kaggle/working`: `doubler-l2-flux2.zip` with the statistics, the double's and each checkpoint's reports and configs (`doubles/flux2-klein-4b-l2`), the distillation record (`_doubler/distillation.json`) and `summary.md`. Send the zip back.
 """
 write(
     variant(
@@ -725,12 +730,37 @@ write(
             ('L2_REFINE = "auto"      ', "L2_REFINE = None        "),
             ("L2_TE_STEPS = None      ", "L2_TE_STEPS = 1000      "),
             ("L2_CHECKPOINTS = []     ", "L2_CHECKPOINTS = [1000, 3000, 6000]"),
-            ("NOISE_FLOOR = []        ", "NOISE_FLOOR = [0.01, 0.03, 0.1, 0.3]"),
             ("SPEC = Spec(size=SIZE, steps=STEPS)", 'SPEC = Spec(size=SIZE, steps=STEPS, extra={"agreement_seeds": 3})'),
             ('"| transformers", transformers.__version__)', '"| transformers", transformers.__version__)\n' + NOISE_CHECK.rstrip("\n")),
         ],
     ),
     "notebooks/doubler_kaggle_l2_flux2.ipynb",
+)
+
+FLOOR_512_WIDE = """
+# doubler on Kaggle: SD 1.5's noise floor at 512 px, at larger errors
+SD 1.5's L2 double at 512 px reached prompt agreement 0.42 (seed 0) after 6000 steps, with per-call errors (output 6.3 %, prompt contrast 0.75, guidance 0.96) above the largest that the 512 px noise floor has measured (noise 0.1: output 3.4 %, contrast 0.76, guidance 0.75, agreement 0.79). Where noise of the double's errors would leave the agreement is not yet known. This notebook extends the floor: Gaussian noise of 15 %, 20 %, 30 % and 50 % of each UNet tensor's spread, at 512 px, agreement for seed 0 and over 3 seeds, the same prompts, steps and sampler as `doubler_kaggle_l2_512.ipynb`. No doubles are made.
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All. About 20 minutes.
+
+Output, in `/kaggle/working`: `doubler-floor-512-wide.zip` with `stats/sd15.floor.json` and `summary.md`. Send the zip back.
+"""
+write(
+    variant(
+        cells,
+        FLOOR_512_WIDE,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n]'),
+            ("SIZE, STEPS = 256, 4 ", "SIZE, STEPS = 512, 4 "),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ("MAKE_L2 = True ", "MAKE_L2 = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-floor-512-wide"'),
+            ("NOISE_FLOOR = []        ", "NOISE_FLOOR = [0.15, 0.2, 0.3, 0.5]"),
+            ("SPEC = Spec(size=SIZE, steps=STEPS)", 'SPEC = Spec(size=SIZE, steps=STEPS, extra={"agreement_seeds": 3})'),
+            ('"| transformers", transformers.__version__)', '"| transformers", transformers.__version__)\n' + NOISE_CHECK.rstrip("\n")),
+        ],
+    ),
+    "notebooks/doubler_kaggle_floor_512_wide.ipynb",
 )
 
 FLOOR = """
