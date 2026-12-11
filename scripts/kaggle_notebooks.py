@@ -9,6 +9,7 @@ notebook here and regenerate both, not by hand on Kaggle.
 """
 
 import json
+import re
 
 
 def md(s):
@@ -933,3 +934,44 @@ display(FileLink(os.path.relpath(zip_path)))
 """),
 ]
 write(matrix_cells, "notebooks/doubler_kaggle_floor_matrix.ipynb")
+
+# ---------------------------------------------------------------- precision
+FLOOR_PRECISION = """
+# doubler on Kaggle: precision on the floor (float16 and bfloat16 compute, small weight errors)
+The floor matrix left two things open for SD 1.5 at its trained 512 px. **float16**: its floor matched float32's, yet the two clean runs agreed only 0.05 on where the prompts move the picture, though they start from the same noise. **Q8_0 and bf16 weights** fell below the smallest noise level, so whether they too land on the noise curve was untested.
+
+This notebook runs SD 1.5 at 512 px in float32 with:
+- **compute levels**: the denoiser's weights and activations in float16 (`fp16 compute`) or bfloat16 (`bf16 compute`) inside the float32 pipeline, against the float32 run, call by call and in behaviour;
+- **weight levels** at small errors: fp16 and bf16 weights computed in float32, GGUF Q8_0 and Q5_0, beside Gaussian noise of 0.1 % to 1 %;
+
+and the **whole pipeline in float16** once more, its clean run compared with float32's. If `fp16 compute` keeps agreement near 1 while the float16 pipeline does not, the difference lies outside the denoiser (text encoder, latents or scheduler in float16).
+
+Kaggle: Settings → Accelerator → GPU T4 x2, Internet → On. To run unattended: Save Version → Save & Run All. About 40 minutes (bfloat16 is emulated on a T4, so its level is the slowest).
+
+Output, in `/kaggle/working`: `doubler-floor-precision.zip` with the floors (`stats/*.floor.json`) and `summary.md`. Send the zip back.
+"""
+precision_cells = variant(
+    matrix_cells,
+    FLOOR_PRECISION,
+    [
+        ('RESULTS = "doubler-floor-matrix"', 'RESULTS = "doubler-floor-precision"'),
+        ('MODELS = [\n    "sd15",\n    "flux2-klein-4b",\n]', 'MODELS = [\n    "sd15",\n]'),
+    ],
+)
+_new_matrix = """NOISE = [0.001, 0.003, 0.01]   # Gaussian noise, relative to each tensor's spread
+MATRIX = [
+    # the denoiser in lower precision inside a float32 pipeline; weight formats at small errors
+    {"model": "sd15", "size": 512, "dtype": "float32",
+     "levels": NOISE + ["fp16 compute", "bf16 compute", "fp16", "bf16", "q8_0", "q5_0"]},
+    # the whole pipeline in float16: its clean run against float32's (0.05 in the floor matrix)
+    {"model": "sd15", "size": 512, "dtype": "float16", "levels": [0.003]},
+]
+"""
+for _c in precision_cells:
+    _src = "".join(_c["source"])
+    if "MATRIX = [" in _src:
+        _src = re.sub(r"NOISE = \[.*?\n", "", _src, count=1)
+        _src = _src.replace('FORMATS = ["fp16", "bf16", "q8_0", "q4_0"]\n', "")
+        _src = re.sub(r"MATRIX = \[.*?\n\]\n", lambda m: _new_matrix, _src, count=1, flags=re.S)
+        _c["source"] = _src.splitlines(keepends=True)
+write(precision_cells, "notebooks/doubler_kaggle_floor_precision.ipynb")

@@ -769,7 +769,9 @@ error 0.030, against SD 1.5's 0.012 at 512 px for its 0.78).
   same per-call errors), but the two clean runs agree only 0.05 (mean over seeds 0.13) on where
   the prompts move the picture, as far apart as 256 against 512 px (0.12). The starting noise is
   the same (cosine 1.0 at float16's rounding), so this is not a seed mismatch; replaying float32's
-  recorded calls through float16 would measure its per-call error directly.
+  recorded calls through float16 would measure its per-call error directly. 0.3.1.dev10 adds that
+  as compute levels (`"fp16 compute"`, `"bf16 compute"`); `doubler_kaggle_floor_precision.ipynb`
+  runs them with Q8_0, Q5_0, fp16 and bf16 weights beside noise of 0.1 % to 1 %.
 
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at

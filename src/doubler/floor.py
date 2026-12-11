@@ -166,9 +166,11 @@ def noise_floor(source, spec=None, levels=(0.001, 0.003, 0.01, 0.03, 0.1), devic
     "contrast output", "guidance", "agreement", "prompt", "cfg", "variety"}, ...]}``; the first
     row is the clean original against itself.
 
-    A level is a noise size or a weight format (`FORMATS`: fp16, bf16 and GGUF's Q8_0, Q5_0 and
-    Q4_0), so that quantized weights land on the same measures as Gaussian noise; each row gives
-    the weights' relative change (``weights``) beside the per-call errors.
+    A level is a noise size, a weight format (`FORMATS`: fp16, bf16 and GGUF's Q8_0, Q5_0 and
+    Q4_0) or a compute precision (`COMPUTE`: "fp16 compute", "bf16 compute": the denoiser's weights
+    and activations in that precision, the rest of the pipeline as loaded), so that quantized
+    weights and lower precision land on the same measures as Gaussian noise; each row gives the
+    weights' relative change (``weights``) beside the per-call errors.
 
     `target`: an original already loaded (a ``Target``, say the one the statistics used), left
     open with its weights restored; otherwise the floor loads its own and closes it. FLUX.3
@@ -223,19 +225,31 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
     try:
         for level in levels:
             changed = total = 0.0
+            compute = COMPUTE.get(level) if isinstance(level, str) else None
+            orig = next(model.parameters()).dtype
             with torch.no_grad():
                 for k, p in model.state_dict().items():
                     if not p.is_floating_point() or p.numel() < 2:
                         continue
                     c = clean.get(k).float()
-                    new = perturbed(c, level, gen)
+                    new = c if compute is not None else perturbed(c, level, gen)
                     p.copy_(new.to(p.dtype))
-                    changed += float(((p.float().cpu() - c) ** 2).sum())
+                    if compute is None:
+                        changed += float(((p.float().cpu() - c) ** 2).sum())
+                    else:  # the weights as the compute precision holds them
+                        changed += float(((p.to(compute).float().cpu() - c) ** 2).sum())
                     total += float((c**2).sum())
-            row = {"noise": level, "weights": (changed / total) ** 0.5 if total else 0.0,
-                   **call_errors(model, refs, calls, device, p_dtype, pairs, w)}  # fmt: skip
-            t.release()
-            row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
+            handles = _compute_in(model, compute, orig) if compute is not None else []
+            try:
+                row = {"noise": level, "weights": (changed / total) ** 0.5 if total else 0.0,
+                       **call_errors(model, refs, calls, device, p_dtype, pairs, w)}  # fmt: skip
+                t.release()
+                row.update(_flat(compare_behaviour(base, collect_behaviour(t, spec))))
+            finally:
+                for h in handles:
+                    h.remove()
+                if compute is not None:
+                    model.to(orig)
             rows.append(row)
             log.info(
                 "noise floor: %s -> %s%s",
@@ -260,6 +274,35 @@ def _noise_floor(t, spec, levels, device, seed: int, n_calls: int, t0: float) ->
 
 
 FORMATS = ("fp16", "bf16", "q8_0", "q5_0", "q4_0")
+# compute levels: the clean weights, the denoiser run in another precision (weights and
+# activations), inside a pipeline that keeps its own precision around it
+COMPUTE = {"fp16 compute": torch.float16, "bf16 compute": torch.bfloat16}
+
+
+def _cast(x, dtype):
+    if torch.is_tensor(x):
+        return x.to(dtype) if x.is_floating_point() else x
+    if isinstance(x, tuple):
+        return tuple(_cast(v, dtype) for v in x)
+    if isinstance(x, list):
+        return [_cast(v, dtype) for v in x]
+    if isinstance(x, dict):  # diffusers' outputs are dicts too: change them in place
+        for k in list(x.keys()):
+            x[k] = _cast(x[k], dtype)
+        return x
+    return x
+
+
+def _compute_in(model, compute, back) -> list:
+    """Run `model` in `compute` precision: its weights cast, its floating inputs cast on the way
+    in and its outputs cast back to `back` on the way out. Returns the hooks to remove; cast the
+    model back to `back` afterwards."""
+    model.to(compute)
+    pre = model.register_forward_pre_hook(
+        lambda m, a, kw: (_cast(a, compute), _cast(dict(kw), compute)), with_kwargs=True
+    )
+    post = model.register_forward_hook(lambda m, a, out: _cast(out, back))
+    return [pre, post]
 
 
 def perturbed(c: torch.Tensor, level, gen) -> torch.Tensor:
@@ -274,7 +317,7 @@ def perturbed(c: torch.Tensor, level, gen) -> torch.Tensor:
     if level in ("fp16", "bf16"):
         return c.to(torch.float16 if level == "fp16" else torch.bfloat16).float()
     if level not in FORMATS:
-        raise ValueError(f"floor level {level!r}: a noise size or one of {FORMATS}")
+        raise ValueError(f"floor level {level!r}: a noise size or one of {FORMATS + tuple(COMPUTE)}")
     from gguf import GGML_QUANT_SIZES, GGMLQuantizationType, quants
 
     q = GGMLQuantizationType[level.upper()]

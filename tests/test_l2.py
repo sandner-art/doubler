@@ -699,3 +699,32 @@ def test_noise_floor_of_a_landscape_and_a_portrait_picture(tmp_path):
         clean, noisy = r["rows"]
         assert clean["agreement"] == pytest.approx(1.0) and noisy["output"] > 0
         assert r["behaviour"]["pool"][1:] == [8, 8]
+
+
+@pytest.mark.parametrize("level", ["bf16 compute", "fp16 compute"])
+def test_noise_floor_runs_the_denoiser_in_another_precision(tmp_path, level):
+    """A compute level runs the clean denoiser in lower precision (weights and activations)
+    inside the pipeline as loaded, and leaves the model as it was: dtype and every weight."""
+    from doubler.calibrate import Spec
+    from doubler.calibrate.stats import Target
+    from doubler.floor import noise_floor
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    spec = Spec(
+        prompts=("a red fox", "a lighthouse"), size=64, steps=2, images=2, behaviour_steps=2
+    )
+    t = Target(src)
+    unet = t.modules["unet"]
+    before = {k: v.clone() for k, v in unet.state_dict().items()}
+    try:
+        r = noise_floor(src, spec, levels=(level,), n_calls=4, target=t)
+    except RuntimeError as ex:  # a CPU without half-precision kernels for some op
+        if "Half" in str(ex):
+            pytest.skip(str(ex)[:80])
+        raise
+    row = r["rows"][1]
+    assert row["noise"] == level and 0 < row["weights"] < 0.01 and row["output"] > 0
+    assert next(unet.parameters()).dtype == torch.float32
+    assert all(torch.equal(before[k], v) for k, v in unet.state_dict().items())
+    assert not unet._forward_pre_hooks and not unet._forward_hooks
+    t.close()

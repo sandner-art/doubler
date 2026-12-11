@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1.dev10
+
+- Compute levels on the noise floor: `"fp16 compute"` and `"bf16 compute"` run the clean
+  denoiser with its weights and activations in that precision inside the pipeline as loaded
+  (inputs cast on the way in, outputs back on the way out), against the full-precision run, call
+  by call and in behaviour; the model comes back in its dtype with every weight as it was.
+- `doubler_kaggle_floor_precision.ipynb`: SD 1.5 at 512 px with both compute levels, fp16, bf16,
+  Q8_0 and Q5_0 weights and noise of 0.1 % to 1 %, and the float16 pipeline's clean run against
+  float32's, for the floor matrix's two open points.
+
 ## 0.3.1.dev9
 
 - Pictures that are not square: `Spec.height` and `Spec.width` (default: `size`), used by the
