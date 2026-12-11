@@ -729,6 +729,48 @@ Q4_0, rounded as llama.cpp does), so that quantized weights and Gaussian noise l
 with PNDM and Euler, in float32 and float16, with those formats, and FLUX.2 [klein] with the
 formats.
 
+**The floor matrix** (Kaggle, 2026-12-11, 0.3.1.dev9, 2 h 17 min; agreement over 3 seeds, its
+mean given). One model under one condition at a time, weight formats on the same scale as noise.
+
+| SD 1.5 | noise 0.01 | 0.03 | 0.1 | bf16 | Q8_0 | Q4_0 |
+|---|---|---|---|---|---|---|
+| 256 px, PNDM | 0.78 | 0.63 | 0.12 | 0.93 | 0.86 | 0.26 |
+| 512 px, PNDM | 0.96 | 0.87 | 0.70 | 0.99 | 0.97 | 0.78 |
+| 512 px, Euler | 1.00 | 0.97 | 0.80 | | | |
+| 512x768 (landscape) | 0.98 | 0.92 | 0.68 | | | 0.81 |
+| 768x512 (portrait) | 0.98 | 0.90 | 0.67 | | | 0.80 |
+| 512 px, float16 compute | | 0.86 | | | | |
+
+FLUX.2 [klein] 4B at 256 px: 0.98 at noise 0.03, 1.00 with Q8_0, 0.95 with Q4_0 (per-call output
+error 0.030, against SD 1.5's 0.012 at 512 px for its 0.78).
+
+- **Size is most of SD's fragility.** At its trained 512 px, SD 1.5 keeps 0.97 of its agreement
+  with Q8_0 weights and 0.99 with bf16; at 256 px, 0.86 and 0.93. Per-call errors halve at 512 px
+  for the same noise, and at the same per-call error 512 px still keeps more (0.87 at 0.25 %,
+  against about 0.69 at 256 px, interpolated). The earlier 256 px floors overstated SD's
+  fragility; the gap to the transformers stays (FLUX.2 [klein] at 256 px: 0.95 with Q4_0).
+- **The sampler carries errors.** Euler keeps 0.97 where PNDM keeps 0.87 (noise 0.03), with
+  slightly larger per-call errors; PNDM's multistep extrapolation passes an error on. At noise
+  0.1 Euler's seeds collapse (variety 0.61x).
+- **Shape does not matter.** Landscape and portrait agree with each other within their seed
+  ranges and with square 512 px; portraits are not more fragile.
+- **Per-call output error predicts behaviour whatever its source.** Each Q4_0 lands on its own
+  entry's noise curve, read off at its per-call output error: 0.26 against 0.24 predicted
+  (256 px), 0.78 against 0.77 (512 px), 0.81 against 0.79 and 0.80 against 0.77 (landscape,
+  portrait), all within the seed ranges. By guidance error the prediction is worse (0.72 to
+  0.74 for 0.78 to 0.81). By weight change it fails: Q4_0 moves the weights as much as noise
+  0.1 (9 % against 10 %) but gives a third of its per-call error. Q8_0 and bf16 fall below the
+  smallest noise level, so their predictions are open. Research question 7 holds for one model
+  and weight-only Q4_0: the floor predicts a quantization's cost from recorded calls.
+- **Branch errors under weight changes are well aligned**: 0.80 to 0.99 (Imran's W4A4: 0.40 to
+  0.52), so amplification stays 1.3 to 3.6x (theirs 4.0 to 4.9x); smaller errors are less aligned
+  (bf16 and Q8_0: 0.80 to 0.95, amplified 2.2 to 3.6x), and pollution is 7 to 17 (theirs: 17 to 82).
+- **Open: float16 compute.** float16's floor is float32's (0.86 against 0.87 at noise 0.03, the
+  same per-call errors), but the two clean runs agree only 0.05 (mean over seeds 0.13) on where
+  the prompts move the picture, as far apart as 256 against 512 px (0.12). The starting noise is
+  the same (cosine 1.0 at float16's rounding), so this is not a seed mismatch; replaying float32's
+  recorded calls through float16 would measure its per-call error directly.
+
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at
 errors that SD 1.5 and SDXL do not survive. The settle judging of L2 pipelines (latents within
@@ -877,9 +919,11 @@ Open:
    less than SD's UNets lose. The base's guidance error (0.3.1.dev7) is as large as SD's at the
    same noise, but costs it far less: agreement 0.76 at a guidance error of 0.9, against 0.44
    (SD 1.5) and 0.17 (SDXL). SD's fragility is in how its UNet and sampler carry an error, not
-   only in its guidance scale. Open: SD 1.5's floor at 512 px, its trained size, with another
-   sampler and with quantized weights (`doubler_kaggle_floor_matrix.ipynb`); drift and
-   distillation's guidance loss still find guidance only within one batch.
+   only in its guidance scale. The floor matrix (section 5b) finds most of SD 1.5's fragility in
+   its size: at its trained 512 px it keeps 0.97 with Q8_0 weights (256 px: 0.86), and Euler
+   keeps more than PNDM; the gap to the transformers stays. Open: float16 compute, whose clean
+   run agrees 0.05 with float32's; drift and distillation's guidance loss still find guidance
+   only within one batch.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?
@@ -899,7 +943,9 @@ Open:
 7. **Does per-call error predict behaviour whatever its source?** Gaussian weight noise, weight
    formats (GGUF Q8_0 to Q4_0) and an L2 double's error, at the same per-call output and
    guidance error: if they land on one curve, the noise floor predicts a quantization's cost from
-   seconds of recorded calls (the floor matrix's formats; GRADIENT's quant report).
+   seconds of recorded calls (the floor matrix's formats; GRADIENT's quant report). For SD 1.5
+   and Q4_0 they do, by per-call output error, within the seed ranges (section 5b); Q8_0, bf16,
+   other models and an L2 double's error are still to place.
 
 ## 7. Prior art
 
