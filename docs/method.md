@@ -765,7 +765,7 @@ error 0.030, against SD 1.5's 0.012 at 512 px for its 0.78).
 - **Branch errors under weight changes are well aligned**: 0.80 to 0.99 (Imran's W4A4: 0.40 to
   0.52), so amplification stays 1.3 to 3.6x (theirs 4.0 to 4.9x); smaller errors are less aligned
   (bf16 and Q8_0: 0.80 to 0.95, amplified 2.2 to 3.6x), and pollution is 7 to 17 (theirs: 17 to 82).
-- **Open: float16 compute.**  See the precision run below.
+- **float16 compute.** See the precision run and the diagnosis below.
 
 **Precision on the floor** (Kaggle, 2026-12-11, 0.3.1.dev10, 25 min; SD 1.5 at 512 px, PNDM, float32
 pipeline; agreement over 3 seeds, mean and range; prediction read off the noise curve, this run's
@@ -791,15 +791,32 @@ noise rows with the floor matrix's 0.03 and 0.1, by per-call output error):
   7.0x), as Imran found under W4A4 quantization (0.40 to 0.52); rounding only the weights leaves
   them aligned (0.94 to 0.98). The misalignment did not cost agreement beyond what the output
   error predicts: at these error sizes, alignment and amplification do not decide behaviour.
-- **The denoiser in float16 is not the float16 puzzle.** float16 compute inside the float32
-  pipeline keeps 0.999 of the agreement, and fp16 weights equal the loaded ones (SD 1.5's files
-  are float16). Yet the float16 pipeline makes different pictures: its clean final latents have
-  cosine -0.06 to 0.24 with float32's, prompt by prompt (agreement 0.05, repeated exactly), while
-  both settle normally. The starting noise is the same in either precision (cosine 1.0); what
-  differs lies outside the denoiser: the text encoder, the latents between steps or the
-  scheduler's arithmetic in float16. `doubler_kaggle_fp16_diagnosis.ipynb` (0.3.1.dev11) traces
-  both pipelines step by step beside five hybrids, each with one component in the other
-  precision (`floor.trace`, `component_in`, `latents_rounded`).
+- **The denoiser in float16** keeps 0.999 of the agreement inside the float32 pipeline.
+
+**Where the float16 and float32 pipelines part** (Kaggle, 2026-12-11, 0.3.1.dev11; SD 1.5 at
+512 px, `doubler_kaggle_fp16_diagnosis.ipynb`, traced step by step with `floor.trace`). The float16
+pipeline's clean run had agreed 0.05 with float32's in two runs. The traces show why: at step 0
+the latents going in differ by 1.41 (relative), the value of two independent draws of the same
+size, while the text conditioning differs by 0.1 %. The two pipelines start from different noise.
+diffusers' `randn_tensor` draws the starting latents on the CPU in the pipeline's precision, and
+on Kaggle's torch 2.11 a float16 (or bfloat16) draw from a seed is not the float32 draw rounded:
+1.41 and 1.40 apart, checked on torch 2.11.0 (CPU); on torch 2.15 the same draws are 0.0002 apart.
+A check of the starting noise on torch 2.15 had missed it.
+
+Within one pipeline, every precision hybrid keeps the behaviour (agreement over 3 seeds):
+
+| Hybrid | first difference | latents after 8 steps | agreement |
+|---|---|---|---|
+| float32, text encoder in float16 | text 0.1 % | 0.7 % | 1.00 (0.999) |
+| float32, latents rounded to float16 | latents 0.02 % after step 0 | 0.3 % | 1.00 (1.00) |
+| float32, UNet in float16 | output 0.04 % at step 0 | 3.7 % | 0.999 (0.999) |
+| float16, text encoder in float32 | text 0.1 % | 4.7 % | 0.999 (0.998) |
+| float16, UNet in float32 | output 0.04 % at step 0 | 6.3 % | 0.998 (0.999) |
+
+Precision costs SD 1.5 nothing measurable; the starting noise is what differs. The traces also
+show the sampler carrying an error: the UNet in float16 changes its step-0 output by 0.04 %, and
+after 8 PNDM steps the latents differ by 3.7 %. The floor matrix's and the precision run's float16
+comparisons with float32 (0.05) measured different starting noise, not precision.
 
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at
@@ -951,9 +968,10 @@ Open:
    (SD 1.5) and 0.17 (SDXL). SD's fragility is in how its UNet and sampler carry an error, not
    only in its guidance scale. The floor matrix (section 5b) finds most of SD 1.5's fragility in
    its size: at its trained 512 px it keeps 0.97 with Q8_0 weights (256 px: 0.86), and Euler
-   keeps more than PNDM; the gap to the transformers stays. Open: why SD 1.5's float16 pipeline
-   makes other pictures than its float32 one from the same seed, though its denoiser in float16
-   does not; drift and distillation's guidance loss still find guidance only within one batch.
+   keeps more than PNDM; the gap to the transformers stays. Precision costs nothing measurable
+   (float16 text encoder, UNet or latents: agreement 0.998 to 1.0); on torch 2.11 a float16
+   pipeline starts from other noise than a float32 one from the same seed, which made them look
+   apart. Open: drift and distillation's guidance loss still find guidance only within one batch.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?
