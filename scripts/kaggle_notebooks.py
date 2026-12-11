@@ -1,6 +1,7 @@
 """Write the Kaggle notebooks in notebooks/ from one template: python scripts/kaggle_notebooks.py
 
 - doubler_kaggle.ipynb: statistics, behaviour and L0/L1/L2 doubles of all the models below;
+- doubler_kaggle_l2_rerun.ipynb: the SD 1.5 learning curve again, from matched noise (0.3.1.dev12);
 - doubler_kaggle_l2_pipelines.ipynb: L2 doubles of the diffusion pipelines SD 1.5 and SDXL
   only (L0/L1 baselines come from the first notebook's runs), its own results file.
 
@@ -614,6 +615,53 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_l2_long.ipynb",
+)
+
+L2_RERUN = """
+# doubler on Kaggle: the L2 UNet's learning curve again, from matched noise (SD 1.5)
+The learning curve of `doubler_kaggle_l2_long.ipynb`, run again with doubler 0.3.1.dev12. That run reported prompt agreement 0.10 at every checkpoint up to 15000 steps, but it measured two different starting noises: an SD 1.5 double keeps the original's float16, the original's statistics were taken in float32, and on Kaggle's torch 2.11 a float16 draw from a seed is other noise than the float32 draw (the float16 diagnosis). From 0.3.1.dev12 every seeded draw is made in float32 and cast, so the double and its original start from one noise. The first cell after the install checks that on this machine.
+
+The same double (800 MB: the UNet at half its width; text encoder 1000 steps, UNet 15000), saved and reported at steps 1000, 3000, 6000, 10000 and 15000, no stage 2. Agreement is now averaged over **3 seeds** per prompt (the floor matrix's measure), so it can be read against the noise floor at 256 px: Q8_0 weights keep 0.86, noise of 0.6 % per call keeps about 0.63, 6.6 % about 0.43. The summary lists, per checkpoint, the loss and its parts and the behaviour checks (prompt agreement, prompt spread, CFG response).
+
+Needs doubler 0.3.1.dev12 on GitHub (patches 0047 and 0048 pushed), or set `DOUBLER` to a commit that has them.
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All. About 4 hours.
+
+Output, in `/kaggle/working`: `doubler-l2-rerun.zip` with the statistics, the double's and each checkpoint's reports and configs (`doubles/sd15-l2`, `doubles/sd15-l2/_doubler/checkpoints/step-N`) and `summary.md`. Send the zip back.
+"""
+NOISE_CHECK = """
+# the run's premise: a seed starts float16 and float32 pipelines from one noise (doubler 0.3.1.dev12)
+from diffusers.utils.torch_utils import randn_tensor
+from doubler.seeding import float32_noise
+_draw = lambda dt: randn_tensor((1, 4, 32, 32), generator=torch.Generator().manual_seed(0), dtype=dt).float()
+with float32_noise():
+    _a, _h = _draw(torch.float32), _draw(torch.float16)
+_raw = float((_draw(torch.float16) - _a).norm() / _a.norm())
+_fixed = float((_h - _a).norm() / _a.norm())
+print(f"seeded float16 noise against float32: {_raw:.4f} as torch draws it, {_fixed:.4f} as doubler draws it")
+assert _fixed < 1e-2, "doubler does not draw seeded noise in float32: install 0.3.1.dev12 or later"
+"""
+write(
+    variant(
+        cells,
+        L2_RERUN,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-rerun"'),
+            ('L2_BUDGET = "300MB"    ', 'L2_BUDGET = "800MB"    '),
+            ("L2_STEPS = 600         ", "L2_STEPS = 15000       "),
+            ('L2_REFINE = "auto"      ', "L2_REFINE = None        "),
+            ("L2_TE_STEPS = None      ", "L2_TE_STEPS = 1000      "),
+            (
+                "L2_CHECKPOINTS = []     ",
+                "L2_CHECKPOINTS = [1000, 3000, 6000, 10000, 15000]\n                        ",
+            ),
+            ("SPEC = Spec(size=SIZE, steps=STEPS)", 'SPEC = Spec(size=SIZE, steps=STEPS, extra={"agreement_seeds": 3})'),
+            ('"| transformers", transformers.__version__)', '"| transformers", transformers.__version__)\n' + NOISE_CHECK.rstrip("\n")),
+        ],
+    ),
+    "notebooks/doubler_kaggle_l2_rerun.ipynb",
 )
 
 FLOOR = """

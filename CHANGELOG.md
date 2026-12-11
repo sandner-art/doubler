@@ -11,6 +11,9 @@
   measured with earlier versions on torch 2.11 is not comparable with this one's.
 - `floor.first_departure(rows)`: where two traces first part, naming the largest measure at
   that step; the diagnosis notebook uses it.
+- `doubler_kaggle_l2_rerun.ipynb`: SD 1.5's L2 learning curve (800 MB, 15000 steps, checkpoints
+  at 1000 to 15000) again, from matched noise and with agreement over 3 seeds; it first checks
+  that this doubler draws seeded float16 noise as the float32 draw.
 
 ## 0.3.1.dev11
 
