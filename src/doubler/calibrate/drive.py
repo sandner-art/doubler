@@ -100,7 +100,6 @@ class Outputs:
 
 def run_pipeline(pipe, spec: Spec) -> None:
     from ..modular import is_modular
-
     from ..seeding import float32_noise
 
     out = {"output": "latents"} if is_modular(pipe) else {"output_type": "latent"}
