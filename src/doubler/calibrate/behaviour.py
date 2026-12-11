@@ -110,6 +110,7 @@ def _dist(a: torch.Tensor, b: torch.Tensor) -> float:
 
 def _diffusion(pipe, spec: Spec) -> dict:
     from ..modular import is_modular
+    from ..seeding import float32_noise
 
     sig = inspect.signature(pipe.__call__).parameters
     modular = is_modular(pipe)
@@ -133,7 +134,7 @@ def _diffusion(pipe, spec: Spec) -> dict:
         if guidance is not None and guider is None:
             kw["guidance_scale"] = guidance
         with _steps_into(scheduler if traj is not None and "callback_on_step_end" not in sig else None, traj), \
-                _scale(guider, guidance):  # fmt: skip
+                _scale(guider, guidance), float32_noise():  # fmt: skip
             out = pipe(prompt=prompt, num_inference_steps=steps, height=spec.hw[0], width=spec.hw[1],
                        generator=torch.Generator().manual_seed(seed), **kw)  # fmt: skip
         return _latents(out)

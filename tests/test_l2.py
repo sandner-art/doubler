@@ -764,3 +764,33 @@ def test_traces_of_two_pipelines_show_where_they_part(tmp_path):
     assert rc[0]["text conditioned"] == 0 and rc[0]["output"] == 0 and rc[1]["latents in"] > 0
     assert "step" not in vars(t.pipe.scheduler)
     t.close()
+
+
+def test_float32_noise_draws_half_noise_in_float32():
+    from diffusers.utils.torch_utils import randn_tensor
+
+    from doubler.seeding import float32_noise
+
+    def draw(dtype):
+        return randn_tensor((1, 4, 8, 8), generator=torch.Generator().manual_seed(3), dtype=dtype)
+
+    ref = draw(torch.float32)
+    orig = torch.randn
+    with float32_noise():
+        with float32_noise():  # nests
+            h = draw(torch.float16)
+        b = draw(torch.bfloat16)
+        unseeded = torch.randn(2, dtype=torch.float16)
+    assert torch.randn is orig
+    assert h.dtype == torch.float16 and b.dtype == torch.bfloat16 and unseeded.dtype == torch.float16
+    assert torch.equal(h, ref.to(torch.float16)) and torch.equal(b, ref.to(torch.bfloat16))
+    assert torch.equal(draw(torch.float32), ref)
+
+
+def test_first_departure_names_the_largest():
+    from doubler.floor import first_departure
+
+    rows = [{"step": 0, "timestep": 0.0, "text unconditioned": 0.00106, "latents in": 1.41, "output": 1.4},
+            {"step": 1, "latents in": 2.0}]  # fmt: skip
+    assert first_departure(rows) == "step 0: latents in 1.41"
+    assert first_departure([{"step": 0, "output": 1e-5}]) == "none above 0.1%"

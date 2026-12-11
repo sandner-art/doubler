@@ -101,10 +101,13 @@ class Outputs:
 def run_pipeline(pipe, spec: Spec) -> None:
     from ..modular import is_modular
 
+    from ..seeding import float32_noise
+
     out = {"output": "latents"} if is_modular(pipe) else {"output_type": "latent"}
     for i, prompt in enumerate(spec.prompts):
-        pipe(prompt=prompt, num_inference_steps=spec.steps, height=spec.hw[0], width=spec.hw[1],
-             generator=torch.Generator().manual_seed(spec.seed + i), **out)  # fmt: skip
+        with float32_noise():
+            pipe(prompt=prompt, num_inference_steps=spec.steps, height=spec.hw[0], width=spec.hw[1],
+                 generator=torch.Generator().manual_seed(spec.seed + i), **out)  # fmt: skip
 
 
 def run_text(model, tokenizer, spec: Spec, device) -> None:

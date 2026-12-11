@@ -1051,12 +1051,7 @@ def agree(a, b):
     c = compare_behaviour(RUNS[a], RUNS[b]).get("", {})
     return c.get("agreement"), (c.get("agreement seeds") or {}).get("mean")
 
-def first_departure(rows, tol=1e-3):
-    for r in rows:
-        for k in ("timestep", "text unconditioned", "text conditioned", "text", "latents in", "output", "latents after"):
-            if (r.get(k) or 0) > tol:
-                return f"step {r['step']}: {k} {r[k]:.3g}"
-    return "none above 0.1 %"
+from doubler.floor import first_departure
 
 DIAG = {}
 for ref in ("float32", "float16"):

@@ -529,6 +529,7 @@ def trace(t, prompt: str, seed: int, spec) -> list[dict]:
     from .calibrate.behaviour import _steps_into
     from .distil import _denoiser, _latents_of, _outputs
     from .modular import is_modular
+    from .seeding import float32_noise
 
     pipe = t.pipe
     model = t.modules[_denoiser(t)]
@@ -546,7 +547,7 @@ def trace(t, prompt: str, seed: int, spec) -> list[dict]:
     h = model.register_forward_hook(hook, with_kwargs=True)
     kw = {"output": "latents"} if is_modular(pipe) else {"output_type": "latent"}
     try:
-        with _steps_into(getattr(pipe, "scheduler", None), after):
+        with _steps_into(getattr(pipe, "scheduler", None), after), float32_noise():
             pipe(prompt=prompt, num_inference_steps=spec.behaviour_steps, height=spec.hw[0],
                  width=spec.hw[1], generator=torch.Generator().manual_seed(seed), **kw)  # fmt: skip
     finally:
@@ -589,6 +590,17 @@ def compare_traces(a: list[dict], b: list[dict]) -> list[dict]:
             row["text"] = rel(tp, tq)
         out.append(row)
     return out
+
+
+def first_departure(rows: list[dict], tol: float = 1e-3) -> str:
+    """Where two traces (`compare_traces`) first part: the first step with any measure above
+    `tol`, and the largest measure there (a 141 % noise difference, not a 0.1 % text one)."""
+    for r in rows:
+        over = {k: v for k, v in r.items() if k != "step" and isinstance(v, float) and v > tol}
+        if over:
+            k = max(over, key=over.get)
+            return f"step {r['step']}: {k} {over[k]:.3g}"
+    return f"none above {tol:.1%}"
 
 
 @contextlib.contextmanager

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1.dev12
+
+- Seeded noise in float32 (`doubler.seeding.float32_noise`), around every pipeline run that
+  doubler makes (statistics, behaviour, traces): a seed now starts a float16 or bfloat16
+  pipeline from the float32 draw rounded. On torch 2.11 a half-precision draw from a seed was
+  other noise, so a float16 double (doubles keep the original's precision) and its original
+  measured in float32 started from different noise, and their prompt agreement measured that
+  (about 0.1 for any SD 1.5 double on Kaggle). Behaviour of bfloat16 and float16 pipelines
+  measured with earlier versions on torch 2.11 is not comparable with this one's.
+- `floor.first_departure(rows)`: where two traces first part, naming the largest measure at
+  that step; the diagnosis notebook uses it.
+
 ## 0.3.1.dev11
 
 - `floor.trace(target, prompt, seed, spec)`: one pipeline run step by step (latents in, text

@@ -557,7 +557,8 @@ more steps: 15000, with the double saved and reported at 1000, 3000, 6000, 10000
 
 Per call the double keeps learning: its output error falls to 3 %, its error on what a prompt
 changes from 0.99 to 0.57 and still falling when the learning rate reached zero; its prompt
-spread and CFG response grow fourfold. Its prompt agreement does not move. The prompt's effect
+spread and CFG response grow fourfold. Its prompt agreement does not move (but see below: it was
+measured from other starting noise than the original's). The prompt's effect
 is a small part of each prediction, classifier-free guidance multiplies it by 7.5 and the sampler
 compounds it over 8 PNDM steps (the original's own trajectory at 256 px oscillates: distance to
 its end 0.85 at step 5, 0.81 at step 7), so a few per cent per call may be far too much.
@@ -594,8 +595,9 @@ Agreement is a sensitive measure: errors far below anything a double reaches alr
 tenth of it (SD 1.5: 0.87 at 0.006 % output error), and it falls slowly over two decades of
 error before it collapses. The 15000-step double of SD 1.5 (output 0.03, contrast 0.57 in
 training) sits between the 0.03 and 0.1 rows, where noise of the same size leaves agreement
-0.43 to 0.63; it has 0.10. Its errors are not like noise, or they are larger where it runs than
-where it is trained.
+0.43 to 0.63; its report gave 0.10, measured from other starting noise than the original's
+(section 5b, the float16 diagnosis), so its agreement is not known. Drift (below) still finds
+its errors 4.5 % per call on the original's latents and 20 % on its own.
 
 **FLUX.2 [klein] 4B** (tenth Kaggle run, 2026-12-09; bfloat16 with model offload on a T4, 54
 minutes for the floor; 256 px, flow-matching Euler): the pipeline makes no unconditioned calls
@@ -818,6 +820,17 @@ show the sampler carrying an error: the UNet in float16 changes its step-0 outpu
 after 8 PNDM steps the latents differ by 3.7 %. The floor matrix's and the precision run's float16
 comparisons with float32 (0.05) measured different starting noise, not precision.
 
+The same mismatch reached the SD 1.5 doubles. A double keeps its original's precision (float16
+for SD 1.5), and its report runs it so, while the notebooks measured SD 1.5's statistics in
+float32: every SD 1.5 double on Kaggle (torch 2.11) started its behaviour runs from other noise
+than its original. Its prompt agreement of about 0.1, which did not move over 15000 steps in
+the learning curve above, is the agreement of two different starting noises (0.05, over seeds
+0.13), not the double's. SD 1.5's spread, CFG response and settle curve compare each run with
+itself and stand; so does drift, which runs both in float32. SDXL (statistics in float16, as
+its doubles) and FLUX (bfloat16 on both sides) were measured from one noise. From 0.3.1.dev12
+doubler draws seeded noise in float32 and casts it (`doubler.seeding.float32_noise`), so a seed
+means one starting noise in every precision.
+
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at
 errors that SD 1.5 and SDXL do not survive. The settle judging of L2 pipelines (latents within
@@ -928,21 +941,23 @@ the original's licence (the model card says so; L0/L1 doubles carry none).
 
 ## 6. Research questions
 
-Status after 0.3.0 (2026-12-08). Answered:
+Status after 0.3.1.dev12 (2026-12-11). Answered:
 
 - **What survives at L2, and in what order?** (formerly question 2.) For UNet pipelines at
   about a sixth of the UNet's parameters: interface, layout and latent statistics (L0, L1),
   then the text encoders' outputs, settling and seed spread, then the size of the prompt and
   CFG response (grows with training: 0.42x and 0.48x after 15000 steps); where a prompt moves
-  the picture does not survive. For language models and encoders, behaviour survives in
+  the picture did not survive in SDXL's doubles. SD 1.5's doubles were measured from other
+  starting noise than their original (section 5b, the float16 diagnosis): their agreement is
+  not known and needs measuring again with 0.3.1.dev12. For language models and encoders, behaviour survives in
   part (Qwen3 0.6B: perplexity 211, 26 % next tokens; DINOv2 0.98, CLIP 0.86 on images).
 - **Does an L2 UNet's start matter?** No, after 1000 steps: leading heads, heads chosen by
   importance and folded heads end within 0.05 of each other (section 5b). Every head is
   critical, because a head's channels are also a share of the residual stream at every block.
   Fixing the cut of UNet skip connections lowered the starting error by a fifth.
 - **More steps, or a limit?** The UNet keeps learning per call (15000 steps: output error 3 %),
-  never the guidance direction (error 1.0 at every checkpoint), and its prompt agreement stays
-  at 0.10.
+  never the guidance direction (error 1.0 at every checkpoint). Its reported prompt agreement
+  (0.10 throughout) compared different starting noise and is void.
 - **What per-call error does behaviour tolerate?** The noise floor (`doubler.floor`): SD 1.5
   keeps agreement 0.63 at 0.6 % output error and 0.43 at 6.6 %; SDXL 0.69 and 0.19. Agreement is
   very sensitive (0.87 at 0.006 %).
