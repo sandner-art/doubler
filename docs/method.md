@@ -765,13 +765,40 @@ error 0.030, against SD 1.5's 0.012 at 512 px for its 0.78).
 - **Branch errors under weight changes are well aligned**: 0.80 to 0.99 (Imran's W4A4: 0.40 to
   0.52), so amplification stays 1.3 to 3.6x (theirs 4.0 to 4.9x); smaller errors are less aligned
   (bf16 and Q8_0: 0.80 to 0.95, amplified 2.2 to 3.6x), and pollution is 7 to 17 (theirs: 17 to 82).
-- **Open: float16 compute.** float16's floor is float32's (0.86 against 0.87 at noise 0.03, the
-  same per-call errors), but the two clean runs agree only 0.05 (mean over seeds 0.13) on where
-  the prompts move the picture, as far apart as 256 against 512 px (0.12). The starting noise is
-  the same (cosine 1.0 at float16's rounding), so this is not a seed mismatch; replaying float32's
-  recorded calls through float16 would measure its per-call error directly. 0.3.1.dev10 adds that
-  as compute levels (`"fp16 compute"`, `"bf16 compute"`); `doubler_kaggle_floor_precision.ipynb`
-  runs them with Q8_0, Q5_0, fp16 and bf16 weights beside noise of 0.1 % to 1 %.
+- **Open: float16 compute.**  See the precision run below.
+
+**Precision on the floor** (Kaggle, 2026-12-11, 0.3.1.dev10, 25 min; SD 1.5 at 512 px, PNDM, float32
+pipeline; agreement over 3 seeds, mean and range; prediction read off the noise curve, this run's
+noise rows with the floor matrix's 0.03 and 0.1, by per-call output error):
+
+| Level | per-call output | guidance | aligned | amplified | agreement | predicted |
+|---|---|---|---|---|---|---|
+| noise 0.001 | 2.9e-6 | 1.0e-4 | 0.97 | 1.7x | 0.996 (0.995 to 0.997) | |
+| noise 0.003 | 2.6e-5 | 9.2e-4 | 0.97 | 1.7x | 0.986 (0.968 to 0.995) | |
+| noise 0.01 | 3.2e-4 | 9.1e-3 | 0.98 | 1.5x | 0.959 (0.914 to 0.985) | |
+| fp16 compute | 5.7e-7 | 9.7e-4 | 0.57 | 6.6x | 0.999 (0.997 to 0.999) | above 0.996 |
+| bf16 compute | 3.5e-5 | 0.058 | 0.50 | 7.0x | 0.978 (0.957 to 0.988) | 0.983 |
+| bf16 weights | 6.3e-6 | 3.2e-4 | 0.95 | 2.3x | 0.994 (0.992 to 0.996) | 0.992 |
+| Q8_0 | 4.3e-5 | 2.0e-3 | 0.94 | 2.5x | 0.970 (0.944 to 0.986) | 0.981 |
+| Q5_0 | 2.7e-3 | 0.11 | 0.94 | 2.4x | 0.883 (0.852 to 0.906) | 0.862 |
+
+- **Per-call output error predicts behaviour across all these sources**: Gaussian noise, GGUF
+  weights and lower-precision computation each land on one curve within their seed ranges.
+  Guidance error does not: bf16 compute's guidance error (0.058) predicts 0.88 where 0.98 is
+  measured. With the floor matrix's Q4_0 rows this answers research question 7 for SD 1.5: a
+  quant report can predict behaviour from a few recorded calls by their output error.
+- **Rounding activations misaligns the two passes' errors** (0.50 to 0.57, amplified 6.6 to
+  7.0x), as Imran found under W4A4 quantization (0.40 to 0.52); rounding only the weights leaves
+  them aligned (0.94 to 0.98). The misalignment did not cost agreement beyond what the output
+  error predicts: at these error sizes, alignment and amplification do not decide behaviour.
+- **The denoiser in float16 is not the float16 puzzle.** float16 compute inside the float32
+  pipeline keeps 0.999 of the agreement, and fp16 weights equal the loaded ones (SD 1.5's files
+  are float16). Yet the float16 pipeline makes different pictures: its clean final latents have
+  cosine -0.06 to 0.24 with float32's, prompt by prompt (agreement 0.05, repeated exactly), while
+  both settle normally. The starting noise is the same in either precision (cosine 1.0); what
+  differs lies outside the denoiser: the text encoder, the latents between steps or the
+  scheduler's arithmetic in float16. Comparing the first denoiser call's inputs between the two
+  pipelines would say which.
 
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at
@@ -923,9 +950,9 @@ Open:
    (SD 1.5) and 0.17 (SDXL). SD's fragility is in how its UNet and sampler carry an error, not
    only in its guidance scale. The floor matrix (section 5b) finds most of SD 1.5's fragility in
    its size: at its trained 512 px it keeps 0.97 with Q8_0 weights (256 px: 0.86), and Euler
-   keeps more than PNDM; the gap to the transformers stays. Open: float16 compute, whose clean
-   run agrees 0.05 with float32's; drift and distillation's guidance loss still find guidance
-   only within one batch.
+   keeps more than PNDM; the gap to the transformers stays. Open: why SD 1.5's float16 pipeline
+   makes other pictures than its float32 one from the same seed, though its denoiser in float16
+   does not; drift and distillation's guidance loss still find guidance only within one batch.
 2. **Faster rather than smaller** (the paper's research branch). A UNet at full width with
    fewer blocks (BK-SDM, LAPTOP-Diff): how near does it start per call, and how far does it get
    in T4-hours, measured against the noise floor?
@@ -946,8 +973,9 @@ Open:
    formats (GGUF Q8_0 to Q4_0) and an L2 double's error, at the same per-call output and
    guidance error: if they land on one curve, the noise floor predicts a quantization's cost from
    seconds of recorded calls (the floor matrix's formats; GRADIENT's quant report). For SD 1.5
-   and Q4_0 they do, by per-call output error, within the seed ranges (section 5b); Q8_0, bf16,
-   other models and an L2 double's error are still to place.
+   they do, by per-call output error and within the seed ranges, for Q4_0, Q5_0, Q8_0, bf16
+   weights and float16 and bfloat16 compute (section 5b); guidance error predicts worse. Other
+   models and an L2 double's error are still to place.
 
 ## 7. Prior art
 
