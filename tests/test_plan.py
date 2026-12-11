@@ -169,3 +169,17 @@ def test_sd15_unet_follows_the_text_encoder_not_the_safety_checker(budget):
     assert p.components["text_encoder"].knobs.r > 0 or budget == "50MB"
     u, te = p.components["unet"].config, p.components["text_encoder"].config
     assert u["cross_attention_dim"] == te["hidden_size"]
+
+
+def test_focus_gives_the_denoiser_the_budget_first():
+    src = fixture_path("flux2-klein")
+    _, even = plan_double(src, "L2", "1.5GB", dtype="bfloat16", min_layers=8)
+    _, focus = plan_double(src, "L2", "1.5GB", dtype="bfloat16", min_layers=8, focus=["transformer"])
+    assert focus.total_bytes <= 1.5e9 and even.total_bytes <= 1.5e9
+    t_even, t_focus = even.components["transformer"].params, focus.components["transformer"].params
+    assert t_focus > 4 * t_even
+    heads = {c.field: c.double for c in focus.components["transformer"].changes}
+    assert heads["num_attention_heads"] == 8 and heads["num_single_layers"] == 8
+    # without focus, nothing changes
+    _, plain = plan_double(src, "L2", "1.5GB", dtype="bfloat16", min_layers=8, focus=None)
+    assert plain.total_bytes == even.total_bytes

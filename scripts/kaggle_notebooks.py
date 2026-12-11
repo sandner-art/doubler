@@ -1,6 +1,8 @@
 """Write the Kaggle notebooks in notebooks/ from one template: python scripts/kaggle_notebooks.py
 
 - doubler_kaggle.ipynb: statistics, behaviour and L0/L1/L2 doubles of all the models below;
+- doubler_kaggle_l2_512.ipynb: SD 1.5's L2 double at 512 px, with its noise floor;
+- doubler_kaggle_l2_flux2.ipynb: an L2 double of FLUX.2 [klein] 4B, with its noise floor;
 - doubler_kaggle_l2_rerun.ipynb: the SD 1.5 learning curve again, from matched noise (0.3.1.dev12);
 - doubler_kaggle_l2_pipelines.ipynb: L2 doubles of the diffusion pipelines SD 1.5 and SDXL
   only (L0/L1 baselines come from the first notebook's runs), its own results file.
@@ -67,6 +69,8 @@ RESULTS = "doubler-results"  # name of the zip and of the summary's heading
 MAKE_L2 = True          # L2 doubles: the original's weights, sliced and distilled (needs the download)
 L2_BUDGET = "300MB"     # an L2 double is a small model, not a test fixture: larger than L0/L1
 L2_MIN_LAYERS = 4       # layers per stack (more keeps more behaviour)
+L2_FOCUS = None         # components that get the budget first, e.g. ["transformer"] (the denoiser);
+                        # None widens all components together
 L2_STEPS = 600          # distillation steps per component (each with a second, prompt-swapped pass)
 L2_REFINE = "auto"      # stage 2 for pipelines (the denoiser learns on its own pipeline's conditioning):
                         # "auto" when stage 1 leaves the prompt ignored, "always", or None
@@ -362,7 +366,7 @@ for m in PLAN:
                              distil_steps=steps if not (steps and L2_TE_STEPS) else
                              {"unet": steps, "transformer": steps, "*": L2_TE_STEPS},
                              distil_checkpoints=L2_CHECKPOINTS if steps else [], distil_schedule=L2_SCHEDULE,
-                             offload=offload, variant=m["variant"], l2_init=init)
+                             offload=offload, variant=m["variant"], l2_init=init, focus=L2_FOCUS)
                     show(m, label, rec, d, t1)
                     why = needs_refining(d.report) if L2_REFINE == "auto" else ("always" if L2_REFINE else None)
                     if steps and why:
@@ -662,6 +666,71 @@ write(
         ],
     ),
     "notebooks/doubler_kaggle_l2_rerun.ipynb",
+)
+
+L2_512 = """
+# doubler on Kaggle: SD 1.5's L2 double at its trained size (512 px)
+At 256 px, SD 1.5's half-width L2 double reached prompt agreement 0.33 after 15000 steps, about what noise of its per-call error leaves there (`doubler_kaggle_l2_rerun.ipynb`). At 512 px, SD 1.5's trained size, the same noise costs far less (floor matrix: noise 0.03 keeps 0.87 at 512 px, 0.63 at 256 px). Does a double trained and measured at 512 px keep correspondingly more?
+
+The same double (800 MB: the UNet at half its width; text encoder 1000 steps), with its statistics, recorded calls and behaviour at **512 px**, the UNet distilled for **6000 steps** (each step is about four times the work of one at 256 px) and reported at steps 1000, 3000 and 6000. The original's **noise floor** at 512 px (noise 0.01, 0.03, 0.1) is measured in the same run, so the double's per-call errors can be read against it. Agreement over 3 seeds per prompt; seeded noise in float32 (doubler 0.3.1.dev12 or later, checked after the install).
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. To run unattended: Save Version → Save & Run All. About 4 to 5 hours.
+
+Output, in `/kaggle/working`: `doubler-l2-512.zip` with the statistics and floor (`stats/sd15.stats.json`, `stats/sd15.floor.json`), the double's and each checkpoint's reports and configs, and `summary.md`. Send the zip back.
+"""
+write(
+    variant(
+        cells,
+        L2_512,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "sd15",\n]'),
+            ("SIZE, STEPS = 256, 4 ", "SIZE, STEPS = 512, 4 "),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-512"'),
+            ('L2_BUDGET = "300MB"    ', 'L2_BUDGET = "800MB"    '),
+            ("L2_STEPS = 600         ", "L2_STEPS = 6000        "),
+            ('L2_REFINE = "auto"      ', "L2_REFINE = None        "),
+            ("L2_TE_STEPS = None      ", "L2_TE_STEPS = 1000      "),
+            ("L2_CHECKPOINTS = []     ", "L2_CHECKPOINTS = [1000, 3000, 6000]"),
+            ("NOISE_FLOOR = []        ", "NOISE_FLOOR = [0.01, 0.03, 0.1]"),
+            ("SPEC = Spec(size=SIZE, steps=STEPS)", 'SPEC = Spec(size=SIZE, steps=STEPS, extra={"agreement_seeds": 3})'),
+            ('"| transformers", transformers.__version__)', '"| transformers", transformers.__version__)\n' + NOISE_CHECK.rstrip("\n")),
+        ],
+    ),
+    "notebooks/doubler_kaggle_l2_512.ipynb",
+)
+
+L2_FLUX2 = """
+# doubler on Kaggle: an L2 double of FLUX.2 [klein] 4B, against its noise floor
+FLUX.2 [klein] keeps its prompt behaviour at per-call errors that cost SD 1.5 most of it (noise floor; Q4_0 weights keep agreement 0.95). An L2 double of SD 1.5 keeps about what noise of its per-call error leaves (agreement 0.33 at 256 px). Does an L2 double of FLUX.2 [klein] do the same, and so keep far more?
+
+The double: 1.5 GB, its budget given to the transformer first (`L2_FOCUS`): 8 of 24 heads, 5 of 5 double and 8 of 20 single blocks (`L2_MIN_LAYERS = 8`), 0.27 B of 3.9 B parameters; the text encoder (Qwen3 4B, 27 layers, which FLUX.2 reads at three depths) at its narrowest. Text encoder 1000 steps, transformer **6000 steps**, reported at steps 1000, 3000 and 6000. The original's **noise floor** (noise 0.01, 0.03, 0.1, 0.3) is measured in the same run, on the same yardstick. 256 px, agreement over 3 seeds per prompt; seeded noise in float32 (doubler 0.3.1.dev12 or later, checked after the install).
+
+Kaggle: Settings → Accelerator → GPU T4 x2 (or P100), Internet → On. The T4 has no native bf16, so FLUX.2 runs slowly: probably 3 to 6 hours; the log times each checkpoint. To run unattended: Save Version → Save & Run All.
+
+Output, in `/kaggle/working`: `doubler-l2-flux2.zip` with the statistics and floor (`stats/flux2-klein-4b.stats.json`, `.floor.json`), the double's and each checkpoint's reports and configs (`doubles/flux2-klein-4b-l2`) and `summary.md`. Send the zip back.
+"""
+write(
+    variant(
+        cells,
+        L2_FLUX2,
+        [
+            ("MODELS = [" + full_models + "]", 'MODELS = [\n    "flux2-klein-4b",\n]'),
+            ("MAKE_DOUBLES = True ", "MAKE_DOUBLES = False"),
+            ('RESULTS = "doubler-results"', 'RESULTS = "doubler-l2-flux2"'),
+            ('L2_BUDGET = "300MB"    ', 'L2_BUDGET = "1.5GB"    '),
+            ("L2_MIN_LAYERS = 4       ", "L2_MIN_LAYERS = 8       "),
+            ("L2_FOCUS = None         ", 'L2_FOCUS = ["transformer"]'),
+            ("L2_STEPS = 600         ", "L2_STEPS = 6000        "),
+            ('L2_REFINE = "auto"      ', "L2_REFINE = None        "),
+            ("L2_TE_STEPS = None      ", "L2_TE_STEPS = 1000      "),
+            ("L2_CHECKPOINTS = []     ", "L2_CHECKPOINTS = [1000, 3000, 6000]"),
+            ("NOISE_FLOOR = []        ", "NOISE_FLOOR = [0.01, 0.03, 0.1, 0.3]"),
+            ("SPEC = Spec(size=SIZE, steps=STEPS)", 'SPEC = Spec(size=SIZE, steps=STEPS, extra={"agreement_seeds": 3})'),
+            ('"| transformers", transformers.__version__)', '"| transformers", transformers.__version__)\n' + NOISE_CHECK.rstrip("\n")),
+        ],
+    ),
+    "notebooks/doubler_kaggle_l2_flux2.ipynb",
 )
 
 FLOOR = """

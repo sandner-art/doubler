@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1.dev13
+
+- `focus` (`make`, `plan_double`; `L2_FOCUS` in the notebooks): components that get the budget
+  first, widened alone while the double stays within budget, then the others together with what
+  is left. Widening all components together gave FLUX.2 [klein]'s double almost all of its
+  budget in the text encoder (a 12 M-parameter transformer at 800 MB); with
+  `focus=["transformer"]` at 1.5 GB the transformer keeps 8 of 24 heads (0.27 B parameters).
+- `doubler_kaggle_l2_512.ipynb`: SD 1.5's L2 double at 512 px (6000 steps), with its noise
+  floor at 512 px.
+- `doubler_kaggle_l2_flux2.ipynb`: an L2 double of FLUX.2 [klein] 4B (1.5 GB, focus on the
+  transformer, 6000 steps), with its noise floor.
+
 ## 0.3.1.dev12
 
 - Seeded noise in float32 (`doubler.seeding.float32_noise`), around every pipeline run that

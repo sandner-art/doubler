@@ -47,14 +47,15 @@ def quiet() -> None:
 def plan_double(source: str | Path, level: str = "L0", budget: str | int = "50MB", *,
                 dtype: str | None = None, revision: str | None = None,
                 token: str | bool | None = None, min_layers: int = 2,
-                statistics: bool = True, vocab: int | None = None) -> tuple[Snapshot, Plan]:  # fmt: skip
+                statistics: bool = True, vocab: int | None = None,
+                focus: Sequence[str] | None = None) -> tuple[Snapshot, Plan]:  # fmt: skip
     """Read the original's configs (never its weights) and plan a double, without building it."""
     if level not in LEVELS:
         raise ValueError(f"level must be one of {LEVELS}")
     quiet()
     snap = Snapshot.load(source, revision=revision, token=token)
     layout = detect(snap)
-    return snap, plan(snap, layout, parse_size(budget), level, dtype, min_layers, statistics, vocab)
+    return snap, plan(snap, layout, parse_size(budget), level, dtype, min_layers, statistics, vocab, focus)
 
 
 INITS = ("first", "importance", "fold", "first-unaligned")
@@ -68,7 +69,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
          distil_lr: float = 3e-4, distil_prompts: int | Sequence[str] = 32, teacher_dtype: str = "auto",
          variant: str | None = None, distil_contrast: float = 3.0, distil_blocks: bool = True,
          distil_checkpoints: Sequence[int] = (), distil_schedule: str = "cosine", distil_guidance: float = 0.0,
-         offload: bool | str = False, l2_init: str = "first") -> Double:  # fmt: skip
+         offload: bool | str = False, l2_init: str = "first", focus: Sequence[str] | None = None) -> Double:  # fmt: skip
     """Make a double of `source` (a Hub repo id or a local folder) in `out`.
 
     level:      'L0' (shape: configs, tokenizers, schedulers, layouts), 'L1' (L0 calibrated
@@ -79,6 +80,8 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
                 At L0 it is optional and only measured against in the report.
     dtype:      'auto' or None keeps the original's dtype (from its safetensors headers).
     min_layers: depth of every stack, raised where a pipeline reads deeper layers.
+    focus:      components that get what is left of the budget once all are widened together
+                (e.g. ["transformer"]: a pipeline's denoiser, where its behaviour is decided).
     statistics: copy batch-norm running statistics of latent spaces (a few hundred numbers,
                 read by byte range, recorded in the report).
     vocab:      keep about this many tokens of each tokenizer whose vocabulary is larger
@@ -110,7 +113,7 @@ def make(source: str | Path, level: str = "L0", budget: str | int = "50MB",
                          "them (doubler fetch, or huggingface_hub.snapshot_download)")  # fmt: skip
     t0 = time.time()
     snap, p = plan_double(source, level, budget, dtype=dtype, revision=revision, token=token,
-                          min_layers=min_layers, statistics=statistics, vocab=vocab)  # fmt: skip
+                          min_layers=min_layers, statistics=statistics, vocab=vocab, focus=focus)  # fmt: skip
     from .build import build
 
     log.info("%s: planned %s double of %s, %.1f MB (%.0f s)", level, p.layout.pipeline_class or p.layout.kind,

@@ -128,7 +128,8 @@ def state_bytes(model, dtype: str) -> tuple[int, int]:
 
 # --------------------------------------------------------------------------- planning
 def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: str | None = None,
-         min_layers: int = 2, statistics: bool = True, vocab: int | None = None) -> Plan:  # fmt: skip
+         min_layers: int = 2, statistics: bool = True, vocab: int | None = None,
+         focus: tuple[str, ...] | list[str] | None = None) -> Plan:  # fmt: skip
     if level not in ("L0", "L1", "L2"):
         raise ValueError(f"level {level}: L0 (shape), L1 (statistics) or L2 (behaviour)")
     wiring = find_taps(layout)
@@ -167,15 +168,27 @@ def plan(snap: Snapshot, layout: Layout, budget: int, level: str = "L0", dtype: 
             exhausted.add(big)
             continue
         knobs, p = trial, q
-    # 3. under budget: widen everything together
-    while p.total_bytes <= budget:
-        wider = {n: Knobs(k.s + 1, k.r, k.min_layers, k.whole_heads) for n, k in knobs.items()}
-        if any(k.s > MAX_S for k in wider.values()):
-            break
-        q = _evaluate(snap, layout, wiring, wider, dtype, budget, level)
-        if q.total_bytes > budget or q.total_bytes == p.total_bytes:
-            break
-        knobs, p = wider, q
+    # 3. under budget: the `focus` components first (a pipeline's denoiser, where its behaviour is
+    # decided), each widened alone while the double stays within budget; then all the others
+    # together with what is left (without `focus`, everything together)
+    def widen(names_):
+        nonlocal knobs, p
+        while True:
+            wider = {n: (Knobs(k.s + 1, k.r, k.min_layers, k.whole_heads) if n in names_ else k)
+                     for n, k in knobs.items()}  # fmt: skip
+            if any(wider[n].s > MAX_S for n in names_):
+                return
+            q = _evaluate(snap, layout, wiring, wider, dtype, budget, level)
+            if q.total_bytes > budget or q.total_bytes == p.total_bytes:
+                return
+            knobs, p = wider, q
+
+    first = [n for n in (focus or ()) if n in knobs]
+    for name in first:
+        widen({name})
+    rest = {n for n in names if n not in first}
+    if rest and p.total_bytes <= budget:
+        widen(rest)
     if statistics:
         _statistics(snap, layout, p)
     return p
