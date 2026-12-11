@@ -831,7 +831,9 @@ the latents going in differ by 1.41 (relative), the value of two independent dra
 size, while the text conditioning differs by 0.1 %. The two pipelines start from different noise.
 diffusers' `randn_tensor` draws the starting latents on the CPU in the pipeline's precision, and
 on Kaggle's torch 2.11 a float16 (or bfloat16) draw from a seed is not the float32 draw rounded:
-1.41 and 1.40 apart, checked on torch 2.11.0 (CPU); on torch 2.15 the same draws are 0.0002 apart.
+1.41 and 1.40 apart, checked on torch 2.11.0 (CPU); on torch 2.15 the same draws are 0.0002 apart. Up to torch 2.11 the CPU's half-precision normal
+draw takes the low 11 (float16) or 8 (bfloat16) bits of each random word, other bits than the
+float32 draw; PyTorch changed it in 2.12 (PR #175988) to draw in float32 and cast.
 A check of the starting noise on torch 2.15 had missed it.
 
 Within one pipeline, every precision hybrid keeps the behaviour (agreement over 3 seeds):
@@ -1065,3 +1067,52 @@ Open:
   and quantize around it; Al Shafi and Suma (arXiv 2607.08241) calibrate on the guidance gap.
 - Freepik FLUX.1 Lite (2024): removes middle MMDiT blocks of FLUX.1-dev, fine-tunes the
   neighbours; early and late blocks matter most.
+
+Related work as of December 2026 (a review of the area; papers read through extracts unless
+marked, numbers to be checked against the papers before they are quoted):
+
+- **Guidance and quantization.** Imran (read in full) measures one quantizer (W4A4 SVDQuant) on a
+  UNet (SDXL) and two DiTs (PixArt-Σ, SANA-1.6B), each at 1024 px and its default guidance
+  scale, and scores image damage (LPIPS); its causal test injects noise at the guidance combine
+  point, not into weights. No flow transformer, no guidance-distilled model, no matched-error
+  comparison across families, no prompt-agreement measure. Diff4Diff (Bich et al. 2026,
+  arXiv 2611.36272) quantizes the mean and the difference of the two branches instead of each;
+  on FLUX.2 [klein] 4B Base (the guided sibling of the FLUX.2 [klein] doubler measured) the
+  measured gain falls well short of its local prediction once errors propagate. Al Shafi and
+  Suma (arXiv 2607.08241) find, on a small class-conditional UNet, that calibrating on the
+  guidance gap can match it almost exactly and still give the worst samples: the gap's
+  fidelity does not predict quality, as doubler's guidance error predicts agreement worse than
+  output error. DSAQuant (arXiv 2609.04031) turns guidance off in the last steps of quantized
+  video models. PTQD (He et al. 2023, arXiv 2305.10657) splits quantization noise into a part
+  correlated with the output and a rest, and corrects both across steps.
+- **Families and formats.** Qua²SeDiMo (Mills et al., AAAI 2025, arXiv 2412.14628): under uniform
+  4-bit weights SD 1.5 and SDXL collapse while PixArt-α and DiT-XL/2 hold; ResNet blocks and the
+  timestep embedding are the sensitive parts. SVDQuant (Li et al., ICLR 2025, arXiv 2411.05007)
+  reports weight-only 4-bit costing FLUX.1-dev and -schnell little and SDXL more; MixDQ (Zhao et
+  al., ECCV 2024, arXiv 2405.17873) that a fidelity measure (SQNR) misses changes of what the
+  picture shows. No systematic evaluation of GGUF formats on image models, and no study of
+  sensitivity against resolution, aspect ratio or sampler for one model, was found.
+  Mechanisms that fit doubler's size and sampler findings: exposure bias magnified at low
+  resolution (NoiseShift, arXiv 2510.02307), UNet weights adverse away from the trained
+  resolution (Cross-Resolution Diffusion via pruning, arXiv 2604.05524), and quantization noise
+  hurting higher-order and multistep solvers more (Sampling-Aware Quantization, arXiv
+  2505.02242). Flat minima make diffusion models robust to weight quantization (Lee et al.,
+  arXiv 2503.11078; small unconditional models).
+- **Pruning and distillation, 2025–2026.** MMDiT compression mostly removes depth, middle blocks
+  first (HierarchicalPrune, arXiv 2508.04663; FastFLUX, arXiv 2506.10035; and others). Composition
+  goes first: two objects, counting, attribute binding and position fall while single objects and
+  CLIP score barely move. No paper relates a student's per-call error to its text alignment, or
+  compares it with noise of the same per-call error. DASH (Al Shafi, arXiv 2606.00798; CIFAR,
+  class-conditional) finds that distilling only the conditioned output collapses a student's
+  guidance gap, and that matching both branches restores it.
+- **Test models.** Hugging Face's Model Integration Contracts (blog, 3 November 2026) shrink a real
+  checkpoint's config with seeded random or overfit weights, keep its tokenizer and file format,
+  and check them against reviewed baselines; on 24 faults injected into Whisper, random weights
+  caught 18 and overfit weights all 24. The closest prior art to doubles: no calibration to the
+  original's statistics, no distillation from it, no fidelity levels or reports. Its fault
+  injection would serve as an evaluation of doubles.
+- **Seeds across precisions.** In torch up to 2.11, the CPU's float16 and bfloat16 normal draws
+  used the low 11 and 8 bits of each random word, other noise than the float32 draw; PyTorch PR
+  #175988 (in 2.12) draws in float32 and casts, to improve the samples. diffusers draws starting
+  latents in the pipeline's dtype (issue #11056, 2025: kept, `latents=` advised); ComfyUI draws
+  in float32 since March 2026 (#13100). No evaluation confounded by it was reported.
