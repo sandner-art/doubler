@@ -200,6 +200,7 @@ def _steps_into(scheduler, traj):
         yield
         return
     step = scheduler.step
+    own = vars(scheduler).get("step")  # an instance's own wrapper, if one is already in place
 
     def wrapped(*a, **k):
         out = step(*a, **k)
@@ -212,7 +213,10 @@ def _steps_into(scheduler, traj):
     try:
         yield
     finally:
-        del scheduler.step  # the class's method again
+        if own is not None:
+            scheduler.step = own
+        else:
+            del scheduler.step  # the class's method again
 
 
 @contextlib.contextmanager

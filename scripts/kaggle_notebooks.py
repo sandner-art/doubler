@@ -975,3 +975,128 @@ for _c in precision_cells:
         _src = re.sub(r"MATRIX = \[.*?\n\]\n", lambda m: _new_matrix, _src, count=1, flags=re.S)
         _c["source"] = _src.splitlines(keepends=True)
 write(precision_cells, "notebooks/doubler_kaggle_floor_precision.ipynb")
+
+# ---------------------------------------------------------------- float16 diagnosis
+FP16_DIAGNOSIS = """
+# doubler on Kaggle: where SD 1.5's float16 and float32 pipelines part
+From the same seed and prompts, SD 1.5's float16 pipeline makes other pictures than its float32 one (final latents' cosine -0.06 to 0.24; prompt agreement 0.05, twice), though the denoiser computed in float16 keeps 0.999 of float32's behaviour and the starting noise is the same. Something outside the denoiser parts them.
+
+This notebook runs SD 1.5 at 512 px (PNDM, 8 steps) in eight ways, each with a **trace** of one prompt (per step: the latents going in, the text conditioning, the timestep, the UNet's output, the latents after the step) and its behaviour over 3 seeds:
+- float32; float16;
+- float32 with only the **text encoder** in float16, with the **latents** rounded to float16 after every step, with only the **UNet** in float16;
+- float16 with only the text encoder in float32, with only the UNet in float32.
+
+Each is compared with float32 and with float16: the trace says at which step and in which input it first departs, the agreement how much that changes where the prompts move the picture. The hybrid that agrees with float16 where float32 does not names the cause.
+
+Kaggle: Settings → Accelerator → GPU T4 x2, Internet → On. To run unattended: Save Version → Save & Run All. About 15 minutes.
+
+Output, in `/kaggle/working`: `doubler-fp16-diagnosis.zip` with the comparisons (`diagnosis.json`) and `summary.md`. Send the zip back.
+"""
+_i5m = next(i for i, c in enumerate(matrix_cells) if "".join(c["source"]).startswith("## 5"))
+diag_cells = variant(
+    matrix_cells[:_i5m],
+    FP16_DIAGNOSIS,
+    [
+        ('RESULTS = "doubler-floor-matrix"', 'RESULTS = "doubler-fp16-diagnosis"'),
+        ('MODELS = [\n    "sd15",\n    "flux2-klein-4b",\n]', 'MODELS = [\n    "sd15",\n]'),
+    ],
+) + [
+    md(
+        "## 5 · Eight runs, traced\nOne load in float32, one in float16; the hybrids change one component's precision for the run and put it back exactly."
+    ),
+    code("""
+import logging
+from contextlib import nullcontext
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", force=True)
+for noisy in ("httpx", "httpcore", "urllib3", "filelock"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
+from doubler.calibrate import Spec
+from doubler.calibrate.behaviour import collect_behaviour, compare_behaviour
+from doubler.calibrate.stats import Target
+from doubler.floor import compare_traces, component_in, latents_rounded, trace
+
+SEEDS = 3
+DEVICE = "cuda" if CUDA else "cpu"
+spec = Spec(size=512, steps=STEPS, extra={"agreement_seeds": SEEDS})
+PROMPT, SEED = spec.prompts[0], spec.seed
+RUNS, TRACES, LOG = {}, {}, {}
+
+def run(name, t, ctx):
+    t0 = time.time()
+    try:
+        with ctx:
+            TRACES[name] = trace(t, PROMPT, SEED, spec)
+            RUNS[name] = collect_behaviour(t, spec)
+        print(f"=== {name}: {time.time() - t0:.0f} s", flush=True)
+    except Exception as ex:
+        LOG[name] = f"{type(ex).__name__}: {ex}"
+        traceback.print_exc()
+
+m = PLAN[0]
+folder = catalog.fetch(m["entry"], TEMP / "models", TOKEN) if m["entry"] is not None else Path(m["repo"])
+t = Target(folder, "float32", DEVICE, "none", variant=m["variant"])
+run("float32", t, nullcontext())
+run("float32, text encoder in float16", t, component_in(t, "text_encoder", torch.float16))
+run("float32, latents rounded to float16", t, latents_rounded(t, torch.float16))
+run("float32, UNet in float16", t, component_in(t, "unet", torch.float16))
+t.close()
+t = Target(folder, "float16", DEVICE, "none", variant=m["variant"])
+run("float16", t, nullcontext())
+run("float16, text encoder in float32", t, component_in(t, "text_encoder", torch.float32))
+run("float16, UNet in float32", t, component_in(t, "unet", torch.float32))
+t.close()
+
+def agree(a, b):
+    c = compare_behaviour(RUNS[a], RUNS[b]).get("", {})
+    return c.get("agreement"), (c.get("agreement seeds") or {}).get("mean")
+
+def first_departure(rows, tol=1e-3):
+    for r in rows:
+        for k in ("timestep", "text unconditioned", "text conditioned", "text", "latents in", "output", "latents after"):
+            if (r.get(k) or 0) > tol:
+                return f"step {r['step']}: {k} {r[k]:.3g}"
+    return "none above 0.1 %"
+
+DIAG = {}
+for ref in ("float32", "float16"):
+    for name in RUNS:
+        if name == ref or ref not in RUNS:
+            continue
+        rows = compare_traces(TRACES[ref], TRACES[name])
+        g, gm = agree(ref, name)
+        DIAG[f"{name} vs {ref}"] = {"agreement": g, "agreement mean": gm, "first departure": first_departure(rows),
+                                    "steps": rows}
+        print(f"{name} vs {ref}: agreement {g:.3g} (seeds {gm:.3g}); first departure {first_departure(rows)}")
+"""),
+    md("## 6 · Summary and export"),
+    code("""
+f = lambda v: "?" if v is None else f"{v:.3g}"
+lines = [f"# doubler on real originals ({RESULTS})", "",
+         f"doubler {doubler.__version__}, diffusers {diffusers.__version__}, transformers {transformers.__version__}, "
+         f"GPU {torch.cuda.get_device_name(0) if CUDA else 'cpu'}, SD 1.5 at 512 px, {spec.behaviour_steps} steps, "
+         f"agreement over {SEEDS} seeds, trace of {PROMPT!r}", ""]
+for k, v in LOG.items():
+    lines.append(f"- error in {k}: `{v}`")
+for k, d in DIAG.items():
+    lines.append(f"## {k}")
+    lines.append(f"- agreement {f(d['agreement'])} (seeds: mean {f(d['agreement mean'])}); first departure: {d['first departure']}")
+    for r in d["steps"]:
+        lines.append("  - " + ", ".join(f"{a} {f(b) if isinstance(b, float) else b}" for a, b in r.items()))
+    lines.append("")
+(WORK / "summary.md").write_text("\\n".join(lines))
+(WORK / "diagnosis.json").write_text(json.dumps({"diagnosis": DIAG, "errors": LOG}, indent=1, default=str))
+print("\\n".join(lines))
+
+import zipfile
+zip_path = WORK / f"{RESULTS}.zip"
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+    for p in (WORK / "summary.md", WORK / "diagnosis.json"):
+        z.write(p, p.relative_to(WORK))
+print(zip_path, f"{zip_path.stat().st_size / 1e6:.1f} MB")
+import os
+from IPython.display import FileLink, display
+display(FileLink(os.path.relpath(zip_path)))
+"""),
+]
+write(diag_cells, "notebooks/doubler_kaggle_fp16_diagnosis.ipynb")

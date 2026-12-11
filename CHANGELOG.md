@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1.dev11
+
+- `floor.trace(target, prompt, seed, spec)`: one pipeline run step by step (latents in, text
+  conditioning, timestep, denoiser output, latents after the sampler step); `floor.compare_traces`
+  shows at which step and in which of these two runs part.
+- `floor.component_in(target, name, dtype)`: one component computed in another precision for a
+  run, the pipeline still working in its own (a component's reported `dtype` is kept: SD takes its
+  working precision from the text encoder's), its weights put back exactly afterwards.
+  `floor.latents_rounded(target, dtype)`: the latents rounded after every sampler step.
+- Scheduler-step wrappers nest: each puts back what was there before it.
+- `doubler_kaggle_fp16_diagnosis.ipynb`: SD 1.5 at 512 px in float32, float16 and five hybrids,
+  traced and compared, for why its float16 pipeline makes other pictures than its float32 one.
+
 ## 0.3.1.dev10
 
 - Compute levels on the noise floor: `"fp16 compute"` and `"bf16 compute"` run the clean

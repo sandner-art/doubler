@@ -797,8 +797,9 @@ noise rows with the floor matrix's 0.03 and 0.1, by per-call output error):
   cosine -0.06 to 0.24 with float32's, prompt by prompt (agreement 0.05, repeated exactly), while
   both settle normally. The starting noise is the same in either precision (cosine 1.0); what
   differs lies outside the denoiser: the text encoder, the latents between steps or the
-  scheduler's arithmetic in float16. Comparing the first denoiser call's inputs between the two
-  pipelines would say which.
+  scheduler's arithmetic in float16. `doubler_kaggle_fp16_diagnosis.ipynb` (0.3.1.dev11) traces
+  both pipelines step by step beside five hybrids, each with one component in the other
+  precision (`floor.trace`, `component_in`, `latents_rounded`).
 
 This revises the account of SD's L2 failure in this section: guidance multiplies the error the
 sampler then carries, but a guided transformer keeps where its prompt moves the picture at

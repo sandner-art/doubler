@@ -16,6 +16,7 @@ can expect about the same agreement.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 
@@ -317,7 +318,9 @@ def perturbed(c: torch.Tensor, level, gen) -> torch.Tensor:
     if level in ("fp16", "bf16"):
         return c.to(torch.float16 if level == "fp16" else torch.bfloat16).float()
     if level not in FORMATS:
-        raise ValueError(f"floor level {level!r}: a noise size or one of {FORMATS + tuple(COMPUTE)}")
+        raise ValueError(
+            f"floor level {level!r}: a noise size or one of {FORMATS + tuple(COMPUTE)}"
+        )
     from gguf import GGML_QUANT_SIZES, GGMLQuantizationType, quants
 
     q = GGMLQuantizationType[level.upper()]
@@ -512,3 +515,127 @@ def drift(double_dir, source, spec=None, n_prompts: int = 8, n_calls: int = 48, 
     student.close()
     return {"denoiser": name, "calls": len(pairs), "latent distance": lat, "seconds": round(time.time() - t0),
             **out}  # fmt: skip
+
+
+# ---------------------------------------------------------------- where two pipelines part
+
+
+@torch.no_grad()
+def trace(t, prompt: str, seed: int, spec) -> list[dict]:
+    """One run of a pipeline (`Target` `t`), step by step: per denoiser call its latents
+    (``x``), text conditioning (``text``), timestep (``t``) and output (``y``), and after each
+    sampler step its latents (``after``), all as float32 on the CPU. For comparing two
+    pipelines' runs from the same seed with `compare_traces`."""
+    from .calibrate.behaviour import _steps_into
+    from .distil import _denoiser, _latents_of, _outputs
+    from .modular import is_modular
+
+    pipe = t.pipe
+    model = t.modules[_denoiser(t)]
+    calls, after = [], []
+
+    def f32(v):
+        return v.detach().float().cpu() if torch.is_tensor(v) else v
+
+    def hook(m, a, kw, out):
+        text = kw.get("encoder_hidden_states")
+        ts = kw.get("timestep", a[1] if len(a) > 1 else None)  # SD's UNet takes it by position
+        calls.append({"x": f32(_latents_of(a, kw)), "text": f32(text), "t": f32(ts),
+                      "y": f32(next(iter(_outputs(out).values())))})  # fmt: skip
+
+    h = model.register_forward_hook(hook, with_kwargs=True)
+    kw = {"output": "latents"} if is_modular(pipe) else {"output_type": "latent"}
+    try:
+        with _steps_into(getattr(pipe, "scheduler", None), after):
+            pipe(prompt=prompt, num_inference_steps=spec.behaviour_steps, height=spec.hw[0],
+                 width=spec.hw[1], generator=torch.Generator().manual_seed(seed), **kw)  # fmt: skip
+    finally:
+        h.remove()
+    steps = []
+    for i, c in enumerate(calls):
+        steps.append({**c, "after": after[i] if i < len(after) else None})
+    return steps
+
+
+def compare_traces(a: list[dict], b: list[dict]) -> list[dict]:
+    """Per step of two traces: how far `b` is from `a` in each input and result, as the relative
+    difference ||b - a|| / ||a|| (0: equal) and, for the text conditioning, per half of a guidance
+    batch (unconditioned first, then conditioned). A step whose inputs agree and whose output does
+    not is where the denoiser parts them; inputs that differ at step 0 point before it."""
+
+    def rel(x, y):
+        if x is None or y is None or not torch.is_tensor(x) or x.shape != y.shape:
+            return None
+        n = float(x.norm())
+        return float((y - x).norm()) / n if n else float(y.norm())
+
+    out = []
+    for i, (p, q) in enumerate(zip(a, b, strict=False)):
+        row = {"step": i, "timestep": rel(p["t"], q["t"]), "latents in": rel(p["x"], q["x"]),
+               "output": rel(p["y"], q["y"]), "latents after": rel(p["after"], q["after"])}  # fmt: skip
+        tp, tq = p["text"], q["text"]
+        if (
+            torch.is_tensor(tp)
+            and torch.is_tensor(tq)
+            and tp.shape == tq.shape
+            and tp.shape[0] % 2 == 0
+        ):
+            h = tp.shape[0] // 2
+            row["text unconditioned"], row["text conditioned"] = (
+                rel(tp[:h], tq[:h]),
+                rel(tp[h:], tq[h:]),
+            )
+        else:
+            row["text"] = rel(tp, tq)
+        out.append(row)
+    return out
+
+
+@contextlib.contextmanager
+def component_in(t, name: str, compute):
+    """One component of a loaded pipeline (`t.modules[name]`) computed in `compute` precision for
+    the duration, its outputs cast back to the precision it was loaded in."""
+    m = t.modules[name]
+    back = next(m.parameters()).dtype
+    cls = m.__class__
+    # pipelines take their working precision from a component's `dtype` (SD: the text encoder's):
+    # keep reporting the loaded one, so that only this component's own computation changes
+    m.__class__ = type(cls.__name__, (cls,), {"dtype": property(lambda self: back)})
+    # casting rounds the weights for good: keep them, to put them back as they were
+    kept = {k: v.detach().to("cpu", copy=True) for k, v in m.state_dict().items()}
+    handles = _compute_in(m, compute, back)
+    try:
+        yield
+    finally:
+        for h in handles:
+            h.remove()
+        m.__class__ = cls
+        m.to(back)
+        with torch.no_grad():
+            for k, v in m.state_dict().items():
+                v.copy_(kept[k])
+
+
+@contextlib.contextmanager
+def latents_rounded(t, dtype):
+    """The latents rounded to `dtype` after every sampler step, as a pipeline that keeps them in
+    that precision would."""
+    sch = t.pipe.scheduler
+    step = sch.step
+    own = vars(sch).get("step")  # an instance's own wrapper, if one is already in place
+
+    def wrapped(*a, **k):
+        out = step(*a, **k)
+        if isinstance(out, tuple):
+            return (out[0].to(dtype).to(out[0].dtype), *out[1:])
+        out.prev_sample = out.prev_sample.to(dtype).to(out.prev_sample.dtype)
+        return out
+
+    sch.step = wrapped
+    try:
+        yield
+    finally:
+        if own is not None:
+            sch.step = own
+        else:
+            del sch.step

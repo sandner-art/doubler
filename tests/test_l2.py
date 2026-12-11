@@ -728,3 +728,39 @@ def test_noise_floor_runs_the_denoiser_in_another_precision(tmp_path, level):
     assert all(torch.equal(before[k], v) for k, v in unet.state_dict().items())
     assert not unet._forward_pre_hooks and not unet._forward_hooks
     t.close()
+
+
+def test_traces_of_two_pipelines_show_where_they_part(tmp_path):
+    """A trace records each step's inputs and results; a repeat is identical; a component in
+    another precision changes the text from step 0 on, rounded latents only after the first step;
+    both leave the pipeline as it was (dtype, weights, class, scheduler)."""
+    from doubler.calibrate import Spec
+    from doubler.calibrate.stats import Target
+    from doubler.floor import compare_traces, component_in, latents_rounded, trace
+
+    src = teacher(fixture_path("sd15"), tmp_path / "o", budget="120MB", min_layers=2)
+    spec = Spec(prompts=("a red fox",), size=64, steps=2, behaviour_steps=3)
+    t = Target(src)
+    te = t.modules["text_encoder"]
+    before = {k: v.clone() for k, v in te.state_dict().items()}
+    a = trace(t, "a red fox", 0, spec)
+    assert set(a[0]) == {"x", "text", "t", "y", "after"} and a[0]["t"] is not None
+    assert all(
+        v == 0
+        for r in compare_traces(a, trace(t, "a red fox", 0, spec))
+        for k, v in r.items()
+        if k != "step"
+    )
+    with component_in(t, "text_encoder", torch.bfloat16):
+        assert te.dtype == torch.float32  # the pipeline keeps working in its own precision
+        b = trace(t, "a red fox", 0, spec)
+    rb = compare_traces(a, b)
+    assert rb[0]["latents in"] == 0 and rb[0]["text conditioned"] > 0
+    assert type(te).__name__ == "CLIPTextModel" and next(te.parameters()).dtype == torch.float32
+    assert all(torch.equal(before[k], v) for k, v in te.state_dict().items())
+    with latents_rounded(t, torch.float16):
+        c = trace(t, "a red fox", 0, spec)
+    rc = compare_traces(a, c)
+    assert rc[0]["text conditioned"] == 0 and rc[0]["output"] == 0 and rc[1]["latents in"] > 0
+    assert "step" not in vars(t.pipe.scheduler)
+    t.close()
